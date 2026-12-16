@@ -17,8 +17,7 @@
         safeMode: false, rating: 1200, progressive: false,
         targetRating: 1800, progressEvery: 10, completed: 0,
         recentPositions: [], analysisDepth: 12, sideToMove: 'auto',
-        showEvalBar: true, showMoveHints: true, showThreats: true,
-        showQualityArrows: false, showQualityIcons: false
+        showEvalBar: true, showMoveHints: true, showThreats: true
     });
     const bounded = (value, fallback, min, max) =>
         Number.isFinite(Number(value)) ? Math.min(max, Math.max(min, Math.round(Number(value)))) : fallback;
@@ -40,9 +39,7 @@
             sideToMove: ['auto', 'w', 'b'].includes(input.sideToMove) ? input.sideToMove : 'auto',
             showEvalBar: input.showEvalBar !== false,
             showMoveHints: input.showMoveHints !== false,
-            showThreats: input.showThreats !== false,
-            showQualityArrows: input.showQualityArrows === true,
-            showQualityIcons: input.showQualityIcons === true
+            showThreats: input.showThreats !== false
         };
     }
 

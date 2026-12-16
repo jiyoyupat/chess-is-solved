@@ -37,9 +37,6 @@
     let panelController = null;
     let unmountSettings = null;
     let pendingMoveTimers = new Set();
-    let moveQuality = [];
-    let moveQualityFen = '';
-    let lastEvaluated = null;
     const settingsStore = ChessAnalyzerSettings.createStore();
     let settings = ChessAnalyzerSettings.normalize();
     const positionHistory = new PositionHistory();
@@ -311,7 +308,6 @@
             lastFEN = '';
             currentLines = [];
             selectedLine = null;
-            moveQuality = [];
             highlightAnalysisMoves([]);
             const needsTurn = !turn && Object.keys(positions).length > 0;
             updateEngineStatus(needsTurn ? 'Choose the side to move' : 'Waiting for a valid board');
@@ -329,7 +325,6 @@
         isAnalyzing = true;
         currentLines = [];
         selectedLine = null;
-        moveQuality = [];
         oldDepth = 0;
         activeConfig = ChessAnalyzerSettings.engineConfig(settings);
         const searchSettings = settings;
@@ -352,7 +347,6 @@
             }
             selectedLine = currentLines.find(line => line?.move === move) || { move, moves: [move], score: null };
             isAnalyzing = false;
-            const opponentErred = activeConfig.limited ? false : noteEvaluation(positions, turn, currentLines[0]?.score);
             updateEngineStatus(activeConfig.limited ? `Safe mode · ≈${activeConfig.rating}` : 'Done');
             displayAnalysisLines();
             highlightAnalysisMoves(activeConfig.limited ? [selectedLine] : currentLines);
@@ -363,27 +357,6 @@
                 settingsStore.update(value => ChessAnalyzerSettings.recordPosition(value, fen)).catch(() => {
                     updateEngineStatus('Analysis ready · progress could not be saved');
                 });
-            }
-            if (qualityEnabled() && !autoMoveEnabled && turn === (isBoardFlipped(board) ? 'b' : 'w')) {
-                // Second search: rank every legal move so the weaker ones can be labelled.
-                isAnalyzing = true;
-                updateEngineStatus('Rating moves…');
-                const sets = new Map();
-                try {
-                    await engine.analyze(fen, { ...activeConfig, multiPV: QUALITY_MULTIPV }, info => {
-                        if (generation === analysisGeneration) collectQualityInfo(info, sets);
-                    });
-                } catch (error) {
-                    if (error.name === 'AbortError' || generation !== analysisGeneration) return;
-                    updateEngineStatus('Done · move ratings unavailable');
-                    return;
-                }
-                if (generation !== analysisGeneration || !autoAnalyzeEnabled) return;
-                if (getBoard() !== board || fen !== readPosition().fen) { lastFEN = ''; return; }
-                moveQuality = classifyMoves(pickQualityScores(sets), positions, opponentErred);
-                moveQualityFen = fen;
-                updateEngineStatus('Done');
-                highlightAnalysisMoves(currentLines);
             }
         } catch (error) {
             if (error.name === 'AbortError' || generation !== analysisGeneration) return;
@@ -396,141 +369,6 @@
         } finally {
             if (generation === analysisGeneration) isAnalyzing = false;
         }
-    }
-
-    // ============= MOVE QUALITY =============
-    const QUALITY_MULTIPV = 64;
-    const QUALITY = {
-        brilliant: { color: '#22d3ee', icon: '!!', label: 'Brilliant' },
-        inaccuracy: { color: '#facc15', icon: '?!', label: 'Inaccuracy' },
-        mistake: { color: '#fb923c', icon: '?', label: 'Mistake' },
-        miss: { color: '#e879f9', icon: '×', label: 'Miss' },
-        blunder: { color: '#b91c1c', icon: '??', label: 'Blunder' }
-    };
-    const QUALITY_DRAW_ORDER = ['inaccuracy', 'mistake', 'miss', 'blunder', 'brilliant'];
-    const PIECE_VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
-
-    function qualityWanted() {
-        return !settings.safeMode && (settings.showQualityArrows || settings.showQualityIcons);
-    }
-
-    function qualityEnabled() {
-        return qualityWanted() && !activeConfig?.limited;
-    }
-
-    function qualityVisible() {
-        return qualityWanted() && !activeConfig?.limited && moveQuality.length > 0 && moveQualityFen === currentAnalysisFEN;
-    }
-
-    function scoreToCp(score) {
-        if (score.type !== 'mate') return score.value;
-        return score.value > 0 ? 100000 - score.value * 100 : -100000 - score.value * 100;
-    }
-
-    // Expected score (0-100) for the side the engine score belongs to.
-    function winPercent(cp) {
-        return 100 / (1 + Math.exp(-0.00368208 * cp));
-    }
-
-    function boardDifference(a, b) {
-        let count = 0;
-        for (const square of new Set([...Object.keys(a), ...Object.keys(b)])) {
-            if (a[square]?.type !== b[square]?.type) count++;
-        }
-        return count;
-    }
-
-    // Remembers the last evaluation and reports whether the opponent's last
-    // move gave away a clear part of their winning chances.
-    function noteEvaluation(positions, turn, score) {
-        if (!score) return false;
-        const wp = winPercent(scoreToCp(score));
-        const previous = lastEvaluated;
-        let opponentErred = false;
-        if (previous && previous.turn !== turn) {
-            const changed = boardDifference(previous.positions, positions);
-            if (changed >= 1 && changed <= 4) opponentErred = previous.wp - (100 - wp) >= 10;
-        }
-        lastEvaluated = { turn, positions, wp };
-        return opponentErred;
-    }
-
-    function collectQualityInfo(info, sets) {
-        if (/ (lowerbound|upperbound)/.test(info)) return;
-        const depth = info.match(/ depth (\d+)/);
-        const score = info.match(/ score (cp|mate) (-?\d+)/);
-        const move = info.match(/ pv ([a-h][1-8][a-h][1-8][qrbn]?)/);
-        if (!depth || !score || !move) return;
-        const value = parseInt(score[2]);
-        if (!sets.has(+depth[1])) sets.set(+depth[1], new Map());
-        sets.get(+depth[1]).set(move[1], scoreToCp({ type: score[1], value }));
-    }
-
-    // Use the deepest iteration in which every root move was reported.
-    function pickQualityScores(sets) {
-        let most = 0;
-        sets.forEach(set => { most = Math.max(most, set.size); });
-        let picked = null;
-        let pickedDepth = -1;
-        sets.forEach((set, depth) => {
-            if (set.size === most && depth > pickedDepth) { picked = set; pickedDepth = depth; }
-        });
-        return picked;
-    }
-
-    // Heuristic: the moved piece can be captured and the exchange loses at
-    // least two points of material. Pins and discovered attacks are ignored.
-    function isSacrifice(move, positions) {
-        const from = move.slice(0, 2);
-        const to = move.slice(2, 4);
-        const piece = positions[from];
-        if (!piece || !['n', 'b', 'r', 'q'].includes(piece.type[1])) return false;
-        const moved = PIECE_VALUE[piece.type[1]];
-        const captured = positions[to] ? PIECE_VALUE[positions[to].type[1]] % 100 : 0;
-        const after = { ...positions };
-        delete after[from];
-        after[to] = piece;
-        let defended = false;
-        const attackers = [];
-        for (const [square, other] of Object.entries(after)) {
-            if (square === to || !getAttackedSquares(after, square, other).includes(to)) continue;
-            if (other.color === piece.color) defended = true;
-            else attackers.push(PIECE_VALUE[other.type[1]]);
-        }
-        const capturers = defended ? attackers.filter(value => value < 100) : attackers;
-        if (!capturers.length) return false;
-        const recovered = defended ? Math.min(...capturers) : 0;
-        return captured + recovered - moved <= -2;
-    }
-
-    function classifyMoves(scores, positions, opponentErred) {
-        if (!scores || scores.size < 2) return [];
-        let bestCp = -Infinity;
-        scores.forEach(cp => { bestCp = Math.max(bestCp, cp); });
-        const bestWp = winPercent(bestCp);
-        const result = [];
-        scores.forEach((cp, move) => {
-            if (move.length === 5 && move[4] !== 'q') return;
-            const wp = winPercent(cp);
-            const loss = bestWp - wp;
-            let cls = null;
-            if (loss < 2) {
-                if (wp >= 45 && bestWp <= 92 && isSacrifice(move, positions)) cls = 'brilliant';
-            } else if (loss >= 10) {
-                if ((opponentErred || bestWp >= 85) && loss < 30) cls = 'miss';
-                else cls = loss >= 20 ? 'blunder' : 'mistake';
-            } else if (loss >= 5) {
-                cls = 'inaccuracy';
-            }
-            if (cls) result.push({ move, cls, loss });
-        });
-        return result;
-    }
-
-    function qualityLegendHtml() {
-        return QUALITY_DRAW_ORDER.slice().reverse().map(key =>
-            `<div class="cpp-legend-item"><span class="cpp-legend-icon" style="background:${QUALITY[key].color}"></span><span>${QUALITY[key].icon} ${QUALITY[key].label}</span></div>`
-        ).join('');
     }
 
     // ============= DISPLAY FUNCTIONS =============
@@ -637,6 +475,12 @@
         bar.title = `${label} (White's view) · White ${Math.round(percent)}%`;
     }
 
+    const LINE_COLORS = ['#22c55e', '#f97316', '#ef4444']; // Green, Orange, Red
+
+    function sanMove(move) {
+        return ChessSan.line(currentAnalysisFEN, [move], 1)[0] || formatMove(move);
+    }
+
     function displayAnalysisLines() {
         const container = document.querySelector('.cpp-analysis-lines');
         if (!container) return;
@@ -664,18 +508,26 @@
         html += '<div class="cpp-best-move-display">';
         if (bestLine) {
             const scoreStr = formatScore(bestLine.score);
-            html += `<span class="cpp-best-label">${activeConfig?.limited ? 'Suggested move:' : 'Best move:'}</span> <span class="cpp-best-move">${formatMove(bestLine.move)}</span> <span class="cpp-best-eval">${bestLine.score ? `(${scoreStr})` : ''}</span>`;
+            html += `<span class="cpp-best-label">${activeConfig?.limited ? 'Suggested move:' : 'Best move:'}</span> <span class="cpp-best-move">${sanMove(bestLine.move)}</span> <span class="cpp-best-eval">${bestLine.score ? `(${scoreStr})` : ''}</span>`;
         }
         html += '</div>';
+
+        // Safe mode shows only its chosen move, never the engine's own lines.
+        if (!activeConfig?.limited) {
+            const rows = currentLines.slice(0, 3).map((line, index) => {
+                const moves = line ? ChessSan.line(currentAnalysisFEN, line.moves, 8) : [];
+                if (!moves.length) return '';
+                return `<div class="cpp-pv-line"><span class="cpp-pv-score" style="color:${LINE_COLORS[index]}">${formatScore(line.score)}</span><span class="cpp-pv-moves">${moves.join(' ')}</span></div>`;
+            }).join('');
+            if (rows) html += `<div class="cpp-pv-lines">${rows}</div>`;
+        }
 
         container.innerHTML = html;
     }
 
     function highlightAnalysisMoves(lines) {
         document.querySelectorAll('.cpp-best-move-arrow').forEach(el => el.remove());
-        const showTop = !!lines && lines.length > 0 && settings.showMoveHints;
-        const quality = qualityVisible() ? moveQuality : [];
-        if (!showTop && !quality.length) return;
+        if (!lines || lines.length === 0 || !settings.showMoveHints) return;
 
         const board = getBoard();
         if (!board) return;
@@ -692,7 +544,7 @@
         arrowContainer.dataset.flipped = String(flipped);
         arrowContainer.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:90;';
 
-        const colors = ['#22c55e', '#f97316', '#ef4444']; // Green, Orange, Red
+        const colors = LINE_COLORS;
         let svgContent = `<defs>`;
 
         // Create markers for each color
@@ -702,39 +554,10 @@
                     <polygon points="0 0, 10 3.5, 0 7" fill="${color}" />
                 </marker>`;
         });
-        for (const [key, style] of Object.entries(QUALITY)) {
-            svgContent += `
-                <marker id="cpp-q-${key}" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
-                    <polygon points="0 0, 10 3.5, 0 7" fill="${style.color}" />
-                </marker>`;
-        }
         svgContent += `</defs>`;
 
-        // Quality marks go first so the engine's top arrows stay on top.
-        const topMoves = new Set(showTop ? lines.slice(0, 3).map(line => line?.move) : []);
-        const marks = QUALITY_DRAW_ORDER.flatMap(key => quality.filter(item => item.cls === key));
-        for (const item of marks) {
-            const style = QUALITY[item.cls];
-            const from = squareCenter(item.move.slice(0, 2), flipped);
-            const to = squareCenter(item.move.slice(2, 4), flipped);
-            const [x1, y1, x2, y2] = [from.x * 480, from.y * 480, to.x * 480, to.y * 480];
-            if (settings.showQualityArrows && !topMoves.has(item.move)) {
-                svgContent += `
-                    <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${style.color}" stroke-width="3.5"
-                        stroke-opacity="0.85" stroke-dasharray="9 6" stroke-linecap="round" marker-end="url(#cpp-q-${item.cls})"/>`;
-            }
-            if (settings.showQualityIcons) {
-                const cx = Math.min(468, Math.max(12, x2 + 21));
-                const cy = Math.min(468, Math.max(12, y2 - 21));
-                svgContent += `
-                    <circle cx="${cx}" cy="${cy}" r="11" fill="${style.color}" stroke="#ffffff" stroke-width="1.5"/>
-                    <text x="${cx}" y="${cy}" font-size="13" font-weight="700" fill="#ffffff" text-anchor="middle"
-                        dominant-baseline="central" font-family="Arial, sans-serif">${style.icon}</text>`;
-            }
-        }
-
         // Draw arrows (reverse order so best is on top)
-        for (let i = (showTop ? Math.min(lines.length, 3) : 0) - 1; i >= 0; i--) {
+        for (let i = Math.min(lines.length, 3) - 1; i >= 0; i--) {
             const line = lines[i];
             if (!line || !line.move) continue;
 
@@ -931,10 +754,6 @@
                             <span>Orange = Piece under attack (defended)</span>
                         </div>
                     </div>
-                    <div class="cpp-quality-legend" hidden>
-                        <div class="cpp-legend-title">Move quality (dashed)</div>
-                        <div class="cpp-legend-items">${qualityLegendHtml()}</div>
-                    </div>
                 </div>
 
                 
@@ -1063,26 +882,14 @@
 
     // ============= UPDATE PANEL =============
     let hintsShown = true;
-    let qualityShown = '';
-
-    function redrawArrows() {
-        highlightAnalysisMoves(activeConfig?.limited ? (selectedLine ? [selectedLine] : []) : currentLines);
-    }
 
     function applyDisplaySettings() {
         const panel = document.getElementById('chess-position-panel');
         if (!panel) return;
         panel.querySelector('.cpp-eval-bar').hidden = !settings.showEvalBar;
-        panel.querySelector('.cpp-quality-legend').hidden = !qualityWanted();
-        const quality = `${settings.showQualityArrows}${settings.showQualityIcons}${settings.safeMode}`;
-        if (qualityShown !== quality) {
-            qualityShown = quality;
-            if (qualityEnabled() && moveQualityFen !== currentAnalysisFEN) lastFEN = '';
-            redrawArrows();
-        }
         if (hintsShown !== settings.showMoveHints) {
             hintsShown = settings.showMoveHints;
-            redrawArrows();
+            highlightAnalysisMoves(activeConfig?.limited ? (selectedLine ? [selectedLine] : []) : currentLines);
             displayAnalysisLines();
         }
     }
@@ -1099,7 +906,7 @@
         if (!available) { checkbox.checked = false; autoMoveEnabled = false; }
         const attackAnalysis = analyzeAttacksDefenses(getBoardPosition(board));
         highlightHangingPieces(settings.showThreats ? attackAnalysis : {});
-        if (board && currentLines.length && lastFEN && (settings.showMoveHints || qualityVisible())) {
+        if (board && currentLines.length && lastFEN && settings.showMoveHints) {
             // Board flips can leave the FEN unchanged.
             const arrow = platform.getOverlayHost(board).querySelector('.cpp-best-move-arrow');
             if (!arrow || arrow.dataset.flipped !== String(isBoardFlipped(board))) {
@@ -1187,8 +994,6 @@
         cancelAnalysis();
         currentLines = [];
         selectedLine = null;
-        moveQuality = [];
-        lastEvaluated = null;
         lastFEN = '';
         currentAnalysisFEN = '';
         oldDepth = 0;
