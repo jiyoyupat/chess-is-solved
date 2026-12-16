@@ -1,0 +1,23 @@
+/* Shared settings keep the extension's existing charcoal and green palette. */
+.ca-settings { color: #f5f5f5; font: 12px/1.5 'Segoe UI', system-ui, sans-serif; border-top: 1px solid #444444; }
+.ca-settings *, .ca-settings *::before, .ca-settings *::after { box-sizing: border-box; }
+.ca-settings [hidden] { display: none !important; }
+.ca-settings summary { cursor: pointer; padding: 12px 0; font-size: 13px; font-weight: 600; }
+.ca-mode-summary { float: right; color: #b5e3c3; font-size: 11px; font-weight: 400; }
+.ca-settings-body { padding-bottom: 4px; }
+.ca-settings label { display: block; margin: 12px 0 6px; color: #f5f5f5; }
+.ca-settings .ca-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; margin-top: 0; }
+.ca-settings .ca-toggle small { display: block; color: #b8b8b8; font-size: 11px; font-weight: 400; }
+.ca-settings input[type="checkbox"] { flex-shrink: 0; width: 18px; height: 18px; accent-color: #22c55e; cursor: pointer; }
+.ca-settings select { width: 100%; min-height: 36px; padding: 6px 8px; border: 1px solid #626262; border-radius: 4px; background: #292929; color: #fff; font: inherit; color-scheme: dark; }
+.ca-settings .ca-help { color: #b8b8b8; font-size: 11px; margin: 6px 0 12px; line-height: 1.6; }
+.ca-settings fieldset { border: 0; padding: 0; margin: 16px 0 0; min-width: 0; }
+.ca-settings legend { font-size: 12px; font-weight: 600; padding: 0; }
+.ca-settings .ca-progress-toggle { margin-top: 18px; }
+.ca-settings .ca-progress-status { color: #b5e3c3; margin: 12px 0 8px; font-variant-numeric: tabular-nums; }
+.ca-settings .ca-reset { padding: 7px 10px; background: #333333; color: #fff; border: 1px solid #626262; border-radius: 4px; cursor: pointer; font: inherit; }
+.ca-settings .ca-reset:hover:enabled { background: #444444; }
+.ca-settings .ca-reset:disabled { color: #aaa; cursor: default; border-color: #444444; }
+.ca-settings .ca-save-status { color: #b8b8b8; font-size: 11px; margin: 10px 0 0; min-height: 17px; }
+.ca-settings :is(input, select, button, summary):focus-visible { outline: 2px solid #86efac; outline-offset: 3px; }
+.ca-settings ::selection { background: #b5e3c3; color: #161616; }
