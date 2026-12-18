@@ -26,7 +26,6 @@
     let lastFEN = '';
     let currentLines = [];
     let autoAnalyzeEnabled = false;
-    let autoMoveEnabled = false;
     let autoAnalyzeInterval = null;
     let currentAnalysisFEN = '';
     let analysisGeneration = 0;
@@ -36,7 +35,6 @@
     let panelSuppressed = false;
     let panelController = null;
     let unmountSettings = null;
-    let pendingMoveTimers = new Set();
     const settingsStore = ChessAnalyzerSettings.createStore();
     let settings = ChessAnalyzerSettings.normalize();
     const positionHistory = new PositionHistory();
@@ -237,8 +235,6 @@
         analysisGeneration++;
         engine.cancel();
         isAnalyzing = false;
-        pendingMoveTimers.forEach(clearTimeout);
-        pendingMoveTimers.clear();
     }
 
     function positionIsValid(positions, turn) {
@@ -301,7 +297,7 @@
 
     async function analyzePosition() {
         // During a promotion the site can briefly show a pawn on the last rank.
-        if (!autoAnalyzeEnabled || engineFailed || pendingMoveTimers.size) return;
+        if (!autoAnalyzeEnabled || engineFailed) return;
         const { positions, fen, board, turn } = readPosition();
         if (!fen) {
             if (isAnalyzing) cancelAnalysis();
@@ -350,7 +346,6 @@
             updateEngineStatus(activeConfig.limited ? `Safe mode · ≈${activeConfig.rating}` : 'Done');
             displayAnalysisLines();
             highlightAnalysisMoves(activeConfig.limited ? [selectedLine] : currentLines);
-            if (autoMoveEnabled) executeMove(move);
             // Progress is awarded once per recent distinct position, only after
             // an accepted result. Changes while the search ran cancel that job.
             if (searchSettings.safeMode && searchSettings.progressive) {
@@ -611,95 +606,6 @@
         appendOverlay(board, arrowContainer);
     }
 
-    // ============= AUTO MOVE =============
-    function scheduleMove(callback, delay) {
-        const generation = analysisGeneration;
-        const timer = setTimeout(() => {
-            pendingMoveTimers.delete(timer);
-            if (autoMoveEnabled && autoAnalyzeEnabled && generation === analysisGeneration) callback();
-        }, delay);
-        pendingMoveTimers.add(timer);
-    }
-
-    function executeMove(move) {
-        if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(move || '')) return;
-
-        const { board, turn, fen } = readPosition();
-        if (!board || !canAutoMove(board) || fen !== currentAnalysisFEN) return;
-        const flipped = isBoardFlipped(board);
-        if (turn !== (flipped ? 'b' : 'w')) return;
-
-        function clickSquare(square) {
-            const rect = board.getBoundingClientRect();
-            const center = squareCenter(square, flipped);
-            const x = rect.left + center.x * rect.width;
-            const y = rect.top + center.y * rect.height;
-            const target = document.elementFromPoint(x, y);
-            if (!target || !board.contains(target)) return false;
-            clickAt(target, x, y);
-            return true;
-        }
-
-        if (!clickSquare(move.slice(0, 2))) return;
-        scheduleMove(() => {
-            if (getBoard() !== board || isBoardFlipped(board) !== flipped || readPosition().fen !== fen) return;
-            if (clickSquare(move.slice(2, 4)) && move.length === 5) {
-                const tryPromotion = attempt => {
-                    if (getBoard() !== board) return;
-                    const choice = platform.getPromotionTarget(board, move[4], turn === 'w');
-                    if (choice) {
-                        const rect = choice.getBoundingClientRect();
-                        clickAt(choice, rect.left + rect.width / 2, rect.top + rect.height / 2);
-                    }
-                    else if (attempt < 5) scheduleMove(() => tryPromotion(attempt + 1), 150);
-                };
-                scheduleMove(() => tryPromotion(1), 150);
-            }
-        }, 150);
-    }
-
-    function canAutoMove(board) {
-        return !!board && platform.canAutoMove(board);
-    }
-
-    function clickAt(element, x, y) {
-        const pointerOpts = {
-            bubbles: true,
-            cancelable: true,
-            view: window,
-            clientX: x,
-            clientY: y,
-            pointerId: 1,
-            width: 1,
-            height: 1,
-            pressure: 0.5,
-            isPrimary: true
-        };
-
-        const mouseOpts = {
-            bubbles: true,
-            cancelable: true,
-            view: window,
-            clientX: x,
-            clientY: y,
-            buttons: 1
-        };
-
-        element.dispatchEvent(new PointerEvent('pointerover', pointerOpts));
-        element.dispatchEvent(new PointerEvent('pointerenter', pointerOpts));
-        element.dispatchEvent(new MouseEvent('mouseover', mouseOpts));
-
-        element.dispatchEvent(new PointerEvent('pointerdown', pointerOpts));
-        element.dispatchEvent(new MouseEvent('mousedown', mouseOpts));
-
-        // Short delay between down and up/click often helps
-        scheduleMove(() => {
-            element.dispatchEvent(new PointerEvent('pointerup', pointerOpts));
-            element.dispatchEvent(new MouseEvent('mouseup', mouseOpts));
-            element.dispatchEvent(new MouseEvent('click', mouseOpts));
-        }, 50);
-    }
-
     // ============= CREATE PANEL =============
     function createPanel({ minimized = false } = {}) {
         const existingPanel = document.getElementById('chess-position-panel');
@@ -728,9 +634,6 @@
                     <div class="cpp-analysis-header"><span class="cpp-engine-status" role="status">Starting engine…</span><span class="cpp-analysis-depth"></span></div>
                     <div class="cpp-analysis-lines">
                         <div class="cpp-no-analysis">Starting engine...</div>
-                    </div>
-                    <div class="cpp-auto-analyze">
-                        <label><input type="checkbox" id="auto-move-cb"> Auto-move</label>
                     </div>
                     <button class="cpp-retry" type="button" hidden>Retry engine</button>
                 </div>
@@ -788,18 +691,6 @@
             autoAnalyzeInterval = setInterval(() => { analyzePosition(); updatePanel(); }, 1000);
         }).catch(() => {
             if (panel.isConnected) updateEngineStatus('Settings unavailable · reload extension');
-        });
-
-        panel.querySelector('#auto-move-cb').addEventListener('change', (e) => {
-            autoMoveEnabled = e.target.checked;
-            if (!autoMoveEnabled) {
-                pendingMoveTimers.forEach(clearTimeout);
-                pendingMoveTimers.clear();
-            }
-            if (autoMoveEnabled && !isAnalyzing) {
-                lastFEN = '';
-                analyzePosition();
-            }
         });
 
         panel.querySelector('.cpp-retry').addEventListener('click', () => {
@@ -900,10 +791,6 @@
         applyDisplaySettings();
 
         const board = getBoard();
-        const checkbox = panel.querySelector('#auto-move-cb');
-        const available = canAutoMove(board);
-        checkbox.closest('.cpp-auto-analyze').hidden = !available;
-        if (!available) { checkbox.checked = false; autoMoveEnabled = false; }
         const attackAnalysis = analyzeAttacksDefenses(getBoardPosition(board));
         highlightHangingPieces(settings.showThreats ? attackAnalysis : {});
         if (board && currentLines.length && lastFEN && settings.showMoveHints) {
@@ -920,7 +807,6 @@
     function closePanel() {
         panelSuppressed = true;
         autoAnalyzeEnabled = false;
-        autoMoveEnabled = false;
         if (autoAnalyzeInterval) clearInterval(autoAnalyzeInterval);
         autoAnalyzeInterval = null;
         panelController?.abort();
@@ -963,7 +849,7 @@
     });
 
     // ============= KEYBOARD SHORTCUTS =============
-    // Alt+Q: show/hide panel, Alt+W: White, Alt+B: Black, Alt+A: auto side.
+    // Alt+Q: show/hide panel, Alt+H: move hints, Alt+W: White, Alt+B: Black, Alt+A: auto side.
     const SIDE_SHORTCUTS = { KeyW: 'w', KeyB: 'b', KeyA: 'auto' };
     document.addEventListener('keydown', (e) => {
         if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat) return;
@@ -971,6 +857,9 @@
             e.preventDefault();
             if (document.getElementById('chess-position-panel')) togglePanel();
             else if (getBoard()) createPanel();
+        } else if (e.code === 'KeyH') {
+            e.preventDefault();
+            settingsStore.update(value => ({ ...value, showMoveHints: !value.showMoveHints })).catch(() => {});
         } else if (SIDE_SHORTCUTS[e.code]) {
             e.preventDefault();
             const side = SIDE_SHORTCUTS[e.code];
@@ -1030,16 +919,17 @@
         if (location.href !== lastUrl) {
             lastUrl = location.href;
             panelSuppressed = false;
-            autoMoveEnabled = false;
-            const checkbox = document.getElementById('auto-move-cb');
-            if (checkbox) checkbox.checked = false;
             positionHistory.reset();
             resetAnalysisState();
             analyzePosition();
         }
         checkAndShowPanel();
     }, 1500);
-    settingsStore.ready.then(checkAndShowPanel).catch(() => {});
+    // Move hints must be turned on manually after every page load.
+    settingsStore.ready
+        .then(() => settingsStore.get().showMoveHints ? settingsStore.update({ showMoveHints: false }) : null)
+        .then(checkAndShowPanel)
+        .catch(() => {});
     window.addEventListener('pagehide', () => { clearInterval(navigationInterval); closePanel(); }, { once: true });
 
 })();

@@ -63,20 +63,8 @@
         return fen && (!turn || fen.split(' ')[1] === turn) ? fen : null;
     }
 
-    function getPromotionTarget(board, type) {
-        if (!/^[qrbn]$/.test(type)) return null;
-        return board?.querySelector(`.ct-promotion-selector [data-promote-char="${type}"]`) || null;
-    }
-
-    function canAutoMove(board) {
-        const viewerBoard = board?.closest('chess-board.ct-pgn-viewer-board');
-        return !!viewerBoard && !viewerBoard.matches(
-            '[never-active]:not([never-active="false"]), [disablepiecemovement]:not([disablepiecemovement="false"]), [clickandclick="false"]'
-        );
-    }
-
     globalThis.ChessTempoAdapter = {
-        getBoard, getPieceTypes, isFlipped, getTurn, getFen, getPromotionTarget, canAutoMove,
+        getBoard, getPieceTypes, isFlipped, getTurn, getFen,
         getOverlayHost: board => board
     };
 })();

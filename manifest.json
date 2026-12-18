@@ -25,7 +25,7 @@
    "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuWMgLao7/q/bBVBnyM2H/XWz0FoSAFItkk9M3PVVs2C+pF2pKLTW8DO94r/2KhTayjBwAdiDXa357cng84jAf6MNT9ilK1mWFfo/nb3rpOkAgK9JF/DnN5Oj21d/LRG1ft535/LQPmksAgTAnPyz7CtyM7PvXaG6dq4QjPWWYMtJ9SLy/cbGFeG06vgaLI+qJ80bpyAkDrfd+zPFywuaNtb84x4EKEdEBuLen2lG6aknz07ybRC8wkQI8AeCvGHmowe5cfQEd93jXwgJ/vTBWLdLGjw9bX/keZbpAilm7nxqC3W/z0lTO9+yCmuF5Rd44UsB3kOJ/UVG/mWHWDj7xwIDAQAB",
    "manifest_version": 3,
    "minimum_chrome_version": "116",
-   "name": "Chess Analyzer Pro (Auto Move)",
+   "name": "Chess Analyzer Pro",
    "permissions": [ "storage", "offscreen" ],
    "update_url": "https://clients2.google.com/service/update2/crx",
    "version": "1.2.0",

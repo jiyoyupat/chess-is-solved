@@ -15,7 +15,7 @@
                         <label class="ca-toggle" for="${prefix}-threats"><span>Threatened pieces <small>Markers on attacked pieces</small></span><input id="${prefix}-threats" name="showThreats" type="checkbox"></label>
                     </fieldset>
                     <label for="${prefix}-turn">Side to move</label><select id="${prefix}-turn" name="sideToMove"><option value="auto">Auto · bottom side (you)</option><option value="w">White</option><option value="b">Black</option></select>
-                    <p class="ca-help">Auto uses the side at the bottom of the board. Select White or Black to override it. Shortcuts: Alt+W White, Alt+B Black, Alt+A Auto, Alt+Q show/hide panel.</p>
+                    <p class="ca-help">Auto uses the side at the bottom of the board. Select White or Black to override it. Shortcuts: Alt+W White, Alt+B Black, Alt+A Auto, Alt+Q show/hide panel, Alt+H toggle move hints.</p>
                     <label class="ca-toggle" for="${prefix}-safe"><span>Safe mode <small>Reduced engine strength</small></span><input id="${prefix}-safe" name="safeMode" type="checkbox" aria-describedby="${prefix}-note"></label>
                     <p class="ca-help" id="${prefix}-note">Training strength only. This does not prevent detection or make online engine assistance permitted.</p>
                     <fieldset class="ca-strength-fields"><legend>Playing strength</legend>

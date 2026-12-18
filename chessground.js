@@ -114,8 +114,7 @@
         return null;
     }
 
-    const adapter = { getBoard, isFlipped, getPieceTypes, getFen, getTurn, getOverlayHost,
-        canAutoMove: () => false };
+    const adapter = { getBoard, isFlipped, getPieceTypes, getFen, getTurn, getOverlayHost };
     if (typeof module !== 'undefined' && module.exports) module.exports = adapter;
     else root.ChessgroundAdapter = adapter;
 })(globalThis);

@@ -32,14 +32,7 @@
             if (!clock) return 'w';
             return Boolean(clock.closest('.clock-bottom')) !== this.isFlipped(board) ? 'w' : 'b';
         },
-        getOverlayHost(board) { return board; },
-        canAutoMove() { return true; },
-        getPromotionTarget(board, type, isWhite) {
-            const menu = document.querySelector('.promotion-window, .promotion-area, .board-modal-container [class*="promotion"], [class*="promotion-window"]');
-            const code = (isWhite ? 'w' : 'b') + type;
-            const role = { q: 'queen', r: 'rook', b: 'bishop', n: 'knight' }[type];
-            return menu?.querySelector(`.${code}, [data-piece="${code}"], .promotion-piece.${role}, [class*="${role}"]`);
-        }
+        getOverlayHost(board) { return board; }
     };
 
     root.ChessAnalyzerPlatforms = {
