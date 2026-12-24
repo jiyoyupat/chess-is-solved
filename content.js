@@ -39,7 +39,7 @@
     let settings = ChessAnalyzerSettings.normalize();
     const positionHistory = new PositionHistory();
     let trackedBoard = null;
-    const engine = new AnalyzerEngine(async () => {
+    const createEngineWorker = async () => {
         const status = await chrome.runtime.sendMessage({ action: 'prepareEngine' });
         if (!status?.ready) throw new Error(status?.error || 'Engine unavailable. Reload the extension.');
         const port = chrome.runtime.connect({ name: 'stockfish' });
@@ -56,7 +56,18 @@
             worker.onerror?.({ message });
         });
         return worker;
-    });
+    };
+    const engine = new AnalyzerEngine(createEngineWorker);
+    // A separate engine scores played moves so it never interrupts the live analysis.
+    const accuracyEngine = new AnalyzerEngine(createEngineWorker);
+    const START_PLACEMENT = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR';
+    const accuracyScores = { w: [], b: [] };
+    const accuracyJobs = [];
+    const accuracyEvals = new Map();
+    const scoredMoves = new Set();
+    let accuracyGeneration = 0;
+    let accuracyRunning = false;
+    let lastObservation = null;
 
     function getBoard() { return platform.getBoard() || null; }
 
@@ -204,6 +215,7 @@
         if (trackedBoard !== board) {
             trackedBoard = board;
             positionHistory.reset();
+            clearAccuracy();
         }
         if (!board) return { positions: {}, fen: '', board, turn: null };
 
@@ -435,6 +447,159 @@
         if (el) el.textContent = `Depth ${depth}/${activeConfig?.depth || settings.analysisDepth}`;
     }
 
+    // Engine scores are from the side to move; this returns White's win chance.
+    function whiteWinPercent(score, turn) {
+        const value = turn === 'b' ? -score.value : score.value;
+        if (score.type === 'mate') return value > 0 ? 100 : value < 0 ? 0 : 50;
+        return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * value)) - 1);
+    }
+
+    // ============= MOVE ACCURACY =============
+    // Accuracy follows the Lichess formula: each move is scored by how much
+    // win chance the mover gave up compared with the engine's best line.
+    function clearAccuracy() {
+        accuracyGeneration++;
+        accuracyEngine.cancel();
+        accuracyJobs.length = 0;
+        accuracyScores.w = [];
+        accuracyScores.b = [];
+        scoredMoves.clear();
+        lastObservation = null;
+        updateAccuracyDisplay();
+    }
+
+    function pauseAccuracy() {
+        accuracyGeneration++;
+        accuracyEngine.cancel();
+        accuracyJobs.length = 0;
+        lastObservation = null;
+    }
+
+    // Returns the colour that moved if the board changed by exactly one move.
+    function inferMover(before, after) {
+        const changed = Object.keys({ ...before, ...after }).filter(sq => before[sq]?.type !== after[sq]?.type);
+        if (changed.length < 2 || changed.length > 4) return null;
+        const appeared = new Set(changed.filter(sq => after[sq]).map(sq => after[sq].color));
+        if (appeared.size !== 1) return null;
+        const [mover] = appeared;
+        const other = mover === 'w' ? 'b' : 'w';
+        const count = (positions, color) => Object.values(positions).filter(piece => piece.color === color).length;
+        const captured = count(before, other) - count(after, other);
+        return count(before, mover) === count(after, mover) && (captured === 0 || captured === 1) ? mover : null;
+    }
+
+    function trackAccuracy() {
+        if (!autoAnalyzeEnabled || engineFailed) return;
+        // Safe mode must not run a full-strength search in the background.
+        if (settings.safeMode) {
+            if (accuracyRunning || accuracyJobs.length || lastObservation) pauseAccuracy();
+            return;
+        }
+        const { positions, fen } = readPosition();
+        if (!fen) return;
+        const [placement, , castling] = fen.split(' ');
+        const previous = lastObservation;
+        if (previous?.placement === placement) return;
+        const current = { placement, castling, positions, toMove: null };
+        lastObservation = current;
+        if (placement === START_PLACEMENT) {
+            // A new game started on this board.
+            accuracyScores.w = [];
+            accuracyScores.b = [];
+            scoredMoves.clear();
+            accuracyJobs.length = 0;
+            accuracyGeneration++;
+            accuracyEngine.cancel();
+            updateAccuracyDisplay();
+            return;
+        }
+        if (!previous) return;
+        const mover = inferMover(previous.positions, positions);
+        if (!mover) return;
+        // Stepping backwards through a game looks like a move by the wrong side.
+        if (previous.toMove && previous.toMove !== mover) {
+            current.toMove = mover;
+            return;
+        }
+        const next = mover === 'w' ? 'b' : 'w';
+        current.toMove = next;
+        const key = previous.placement + '|' + placement;
+        if (scoredMoves.has(key) || !positionIsValid(previous.positions, mover) || !positionIsValid(positions, next)) return;
+        scoredMoves.add(key);
+        accuracyJobs.push({
+            mover,
+            before: `${previous.placement} ${mover} ${previous.castling} - 0 1`,
+            after: `${placement} ${next} ${castling} - 0 1`
+        });
+        runAccuracyJobs();
+    }
+
+    async function evaluateWhiteWin(fen) {
+        if (accuracyEvals.has(fen)) return accuracyEvals.get(fen);
+        let score = null;
+        let depth = -1;
+        const config = { limited: false, skill: 20, depth: settings.analysisDepth, multiPV: 1, moveTime: 5000 };
+        const move = await accuracyEngine.analyze(fen, config, info => {
+            const reached = Number(/ depth (\d+)/.exec(info)?.[1]);
+            const found = /score (cp|mate) (-?\d+)/.exec(info);
+            if (!found || /bound/.test(info) || !(reached >= depth)) return;
+            depth = reached;
+            score = { type: found[1], value: Number(found[2]) };
+        });
+        // No move means the game is over, which has no meaningful engine score.
+        if (!move || !score) return null;
+        const win = whiteWinPercent(score, fen.split(' ')[1]);
+        if (accuracyEvals.size >= 400) accuracyEvals.clear();
+        accuracyEvals.set(fen, win);
+        return win;
+    }
+
+    async function runAccuracyJobs() {
+        if (accuracyRunning) return;
+        accuracyRunning = true;
+        const generation = accuracyGeneration;
+        try {
+            while (accuracyJobs.length && generation === accuracyGeneration) {
+                const job = accuracyJobs.shift();
+                try {
+                    const before = await evaluateWhiteWin(job.before);
+                    const after = before === null ? null : await evaluateWhiteWin(job.after);
+                    if (generation !== accuracyGeneration) break;
+                    if (before === null || after === null) continue;
+                    const mine = win => job.mover === 'w' ? win : 100 - win;
+                    const loss = Math.max(0, mine(before) - mine(after));
+                    accuracyScores[job.mover].push(Math.min(100, Math.max(0, 103.1668 * Math.exp(-0.04354 * loss) - 3.1669)));
+                    updateAccuracyDisplay();
+                } catch (error) {
+                    if (error.name === 'AbortError') break;
+                }
+            }
+        } finally {
+            accuracyRunning = false;
+            if (accuracyJobs.length && generation !== accuracyGeneration) runAccuracyJobs();
+        }
+    }
+
+    // Mean of the arithmetic and harmonic averages, so one blunder weighs heavily.
+    function combinedAccuracy(scores) {
+        const mean = scores.reduce((sum, value) => sum + value, 0) / scores.length;
+        const harmonic = scores.length / scores.reduce((sum, value) => sum + 1 / Math.max(value, 1), 0);
+        return (mean + harmonic) / 2;
+    }
+
+    function updateAccuracyDisplay() {
+        const box = document.querySelector('.cpp-accuracy');
+        if (!box) return;
+        box.title = settings.safeMode ? 'Hidden in Safe mode' : 'Accuracy of the moves played in this game';
+        for (const color of ['w', 'b']) {
+            const scores = accuracyScores[color];
+            const item = box.querySelector(`.cpp-acc-${color}`);
+            const shown = !settings.safeMode && scores.length > 0;
+            item.querySelector('.cpp-acc-val').textContent = shown ? combinedAccuracy(scores).toFixed(1) + '%' : '–';
+            item.title = shown ? `${scores.length} move${scores.length === 1 ? '' : 's'} scored` : '';
+        }
+    }
+
     function updateEvalBar() {
         const bar = document.querySelector('.cpp-eval-bar');
         if (!bar) return;
@@ -451,17 +616,12 @@
             return;
         }
         // Engine scores are from the side to move; the bar is always White's view.
-        let value = line.score.value;
-        if (currentAnalysisFEN.split(' ')[1] === 'b') value = -value;
-        let percent;
-        let label;
-        if (line.score.type === 'mate') {
-            percent = value > 0 ? 100 : value < 0 ? 0 : 50;
-            label = value === 0 ? 'M0' : `${value > 0 ? '+' : '-'}M${Math.abs(value)}`;
-        } else {
-            percent = 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * value)) - 1);
-            label = (value >= 0 ? '+' : '') + (value / 100).toFixed(1);
-        }
+        const turn = currentAnalysisFEN.split(' ')[1];
+        const value = turn === 'b' ? -line.score.value : line.score.value;
+        const percent = whiteWinPercent(line.score, turn);
+        const label = line.score.type === 'mate'
+            ? (value === 0 ? 'M0' : `${value > 0 ? '+' : '-'}M${Math.abs(value)}`)
+            : (value >= 0 ? '+' : '') + (value / 100).toFixed(1);
         fill.style.width = percent.toFixed(1) + '%';
         num.textContent = label;
         // Keep the label on the side of the bar where it stays readable.
@@ -627,6 +787,10 @@
                     <button class="cpp-btn cpp-close" title="Close">×</button>
                 </div>
             </div>
+            <div class="cpp-accuracy" role="group" aria-label="Accuracy">
+                <span class="cpp-acc cpp-acc-w"><i class="cpp-acc-dot cpp-acc-dot-w"></i>White <b class="cpp-acc-val">–</b></span>
+                <span class="cpp-acc cpp-acc-b"><i class="cpp-acc-dot cpp-acc-dot-b"></i>Black <b class="cpp-acc-val">–</b></span>
+            </div>
             <div class="cpp-eval-bar" role="img" aria-label="Evaluation unavailable"><div class="cpp-eval-fill"></div><span class="cpp-eval-num">–</span></div>
             <div class="cpp-content">
                 <!-- Engine Analysis Section -->
@@ -688,7 +852,7 @@
             if (!panel.isConnected) return;
             settings = settingsStore.get();
             analyzePosition();
-            autoAnalyzeInterval = setInterval(() => { analyzePosition(); updatePanel(); }, 1000);
+            autoAnalyzeInterval = setInterval(() => { analyzePosition(); trackAccuracy(); updatePanel(); }, 1000);
         }).catch(() => {
             if (panel.isConnected) updateEngineStatus('Settings unavailable · reload extension');
         });
@@ -778,6 +942,8 @@
         const panel = document.getElementById('chess-position-panel');
         if (!panel) return;
         panel.querySelector('.cpp-eval-bar').hidden = !settings.showEvalBar;
+        panel.querySelector('.cpp-accuracy').hidden = !settings.showEvalBar;
+        updateAccuracyDisplay();
         if (hintsShown !== settings.showMoveHints) {
             hintsShown = settings.showMoveHints;
             highlightAnalysisMoves(activeConfig?.limited ? (selectedLine ? [selectedLine] : []) : currentLines);
@@ -813,6 +979,7 @@
         unmountSettings?.();
         unmountSettings = null;
         cancelAnalysis();
+        pauseAccuracy();
         document.getElementById('chess-position-panel')?.remove();
         document.querySelectorAll('.cpp-best-move-arrow, .cpp-hanging-overlay').forEach(element => element.remove());
     }
@@ -920,6 +1087,7 @@
             lastUrl = location.href;
             panelSuppressed = false;
             positionHistory.reset();
+            clearAccuracy();
             resetAnalysisState();
             analyzePosition();
         }
