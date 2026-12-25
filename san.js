@@ -203,7 +203,51 @@
         return result;
     }
 
-    const api = { line, parseFen, legalMoves };
+    // Material the side to move gives up by playing a line. Positive = given up.
+    //  - first/final: balance along the principal variation, counted only where
+    //    the mover is to move again so a pending recapture is not a sacrifice.
+    //  - exposed: what the opponent can win right after the first move by
+    //    capturing (with recaptures). Engines assume the opponent defends best,
+    //    so a sacrifice that the opponent should decline never shows up in the
+    //    PV; this catches it.
+    const VALUE = { P: 1, N: 3, B: 3, R: 5, Q: 9, K: 0 };
+    function sacrifice(fen, uciMoves, maxPlies = 6) {
+        let state;
+        try { state = parseFen(fen); } catch (error) { return null; }
+        const white = state.turn === 'w';
+        const balance = current => current.board.reduce((sum, piece) =>
+            piece ? sum + (isWhite(piece) === white ? 1 : -1) * VALUE[piece.toUpperCase()] : sum, 0);
+        // Captures only; either side may stop capturing at any time.
+        const settle = (current, depth) => {
+            const stand = balance(current);
+            if (depth === 0) return stand;
+            const captures = legalMoves(current).filter(item => item.capture);
+            const moverToMove = (current.turn === 'w') === white;
+            let result = stand;
+            for (const item of captures) {
+                const value = settle(make(current, item), depth - 1);
+                result = moverToMove ? Math.max(result, value) : Math.min(result, value);
+            }
+            return result;
+        };
+        const start = balance(state);
+        const given = [];
+        let exposed = 0;
+        let plies = 0;
+        for (const uci of uciMoves.slice(0, maxPlies)) {
+            if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)) break;
+            const move = legalMoves(state).find(item => item.from === squareOf(uci.slice(0, 2)) &&
+                item.to === squareOf(uci.slice(2, 4)) && item.promo === (uci[4] || ''));
+            if (!move) break;
+            state = make(state, move);
+            if (++plies === 1) exposed = start - settle(state, 4);
+            else if (plies % 2 === 0) given.push(start - balance(state));
+        }
+        if (!plies) return null;
+        return { first: given[0] ?? 0, final: given[given.length - 1] ?? 0, exposed };
+    }
+
+    const api = { line, parseFen, legalMoves, sacrifice };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.ChessSan = api;
 })(globalThis);

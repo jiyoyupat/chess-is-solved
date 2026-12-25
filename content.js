@@ -274,7 +274,7 @@
         const depth = parseInt(depthMatch[1]);
         const pvIndex = multiPvMatch ? parseInt(multiPvMatch[1]) - 1 : 0;
         const moves = pvMatch[1].trim().split(/\s+/);
-        if (pvIndex < 0 || pvIndex >= 4 || !moves.every(move => /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(move))) return;
+        if (pvIndex < 0 || pvIndex >= 5 || !moves.every(move => /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(move))) return;
         const score = scoreMatch ? {
             type: scoreMatch[1],
             value: parseInt(scoreMatch[2])
@@ -632,6 +632,84 @@
 
     const LINE_COLORS = ['#22c55e', '#f97316', '#ef4444']; // Green, Orange, Red
 
+    // ============= BRILLIANT CANDIDATES =============
+    // A candidate is a top engine line that gives up material (at least a minor
+    // piece) yet keeps nearly the best win chance, without a position that is
+    // already won. This is a heuristic, not Chess.com's exact classification.
+    let brilliantKey = '';
+
+    function findBrilliant() {
+        const best = currentLines[0];
+        if (!best?.score) return null;
+        const turn = currentAnalysisFEN.split(' ')[1] || 'w';
+        const chance = line => {
+            const white = whiteWinPercent(line.score, turn);
+            return turn === 'w' ? white : 100 - white;
+        };
+        const top = chance(best);
+        if (top >= 90 && best.score.type !== 'mate') return null;
+        let found = null;
+        for (const line of currentLines) {
+            if (!line?.score) continue;
+            const share = chance(line);
+            if (share < top - 3 || share < 40) continue;
+            const given = ChessSan.sacrifice(currentAnalysisFEN, line.moves);
+            const gave = given ? Math.max(Math.min(given.first, given.final), given.exposed) : 0;
+            if (gave < 2) continue;
+            if (!found || share > found.chance) found = { line, chance: share, given: gave };
+        }
+        return found;
+    }
+
+    function drawBrilliantArrow(move, board) {
+        const flipped = isBoardFlipped(board);
+        const from = squareCenter(move.slice(0, 2), flipped);
+        const to = squareCenter(move.slice(2, 4), flipped);
+        const container = document.createElement('div');
+        container.className = 'cpp-brilliant-arrow';
+        container.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:92;';
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('viewBox', '0 0 480 480');
+        svg.setAttribute('preserveAspectRatio', 'none');
+        svg.setAttribute('width', '100%');
+        svg.setAttribute('height', '100%');
+        svg.style.cssText = 'position:absolute;top:0;left:0;';
+        svg.innerHTML = `<defs><marker id="cpp-arrow-brilliant" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#1baca6"/></marker></defs>` +
+            `<line x1="${from.x * 480}" y1="${from.y * 480}" x2="${to.x * 480}" y2="${to.y * 480}" stroke="#1baca6" stroke-width="7" stroke-opacity="0.9" marker-end="url(#cpp-arrow-brilliant)" stroke-linecap="round"/>`;
+        container.appendChild(svg);
+        const label = document.createElement('div');
+        label.textContent = '!!';
+        label.style.cssText = `position:absolute;left:${to.x * 100}%;top:${to.y * 100}%;transform:translate(-50%,-150%);background:#1baca6;color:white;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:bold;pointer-events:none;box-shadow:0 2px 4px rgba(0,0,0,0.3);`;
+        container.appendChild(label);
+        appendOverlay(board, container);
+    }
+
+    function updateBrilliant() {
+        const box = document.querySelector('.cpp-brilliant');
+        if (!box) return;
+        const board = getBoard();
+        const active = settings.showBrilliant && !activeConfig?.limited;
+        const waiting = isAnalyzing || !currentLines.length;
+        const found = active && !waiting ? findBrilliant() : null;
+        const key = [active, waiting, currentAnalysisFEN, board ? isBoardFlipped(board) : '', found?.line.move].join('|');
+        if (key === brilliantKey) return;
+        brilliantKey = key;
+        document.querySelectorAll('.cpp-brilliant-arrow').forEach(el => el.remove());
+        box.hidden = !active;
+        if (!active) return;
+        if (waiting) {
+            box.textContent = 'Looking for brilliant moves…';
+        } else if (!found) {
+            box.textContent = 'No brilliant candidate in this position.';
+        } else {
+            const moves = ChessSan.line(currentAnalysisFEN, found.line.moves, 6);
+            box.innerHTML = `<span class="cpp-brilliant-title">!! Brilliant candidate</span> <span class="cpp-brilliant-move">${moves[0] || formatMove(found.line.move)}</span>` +
+                `<div class="cpp-brilliant-detail">Gives up about ${found.given} pawn${found.given === 1 ? '' : 's'} of material · eval ${formatScore(found.line.score)}</div>` +
+                `<div class="cpp-brilliant-detail">${moves.join(' ')}</div>`;
+            if (board) drawBrilliantArrow(found.line.move, board);
+        }
+    }
+
     function sanMove(move) {
         return ChessSan.line(currentAnalysisFEN, [move], 1)[0] || formatMove(move);
     }
@@ -640,6 +718,7 @@
         const container = document.querySelector('.cpp-analysis-lines');
         if (!container) return;
         updateEvalBar();
+        updateBrilliant();
         if (!settings.showMoveHints) {
             container.innerHTML = '<div class="cpp-no-analysis">Move hints are hidden. Turn them on in Settings.</div>';
             return;
@@ -799,6 +878,7 @@
                     <div class="cpp-analysis-lines">
                         <div class="cpp-no-analysis">Starting engine...</div>
                     </div>
+                    <div class="cpp-brilliant" hidden></div>
                     <button class="cpp-retry" type="button" hidden>Retry engine</button>
                 </div>
 
@@ -959,6 +1039,7 @@
         const board = getBoard();
         const attackAnalysis = analyzeAttacksDefenses(getBoardPosition(board));
         highlightHangingPieces(settings.showThreats ? attackAnalysis : {});
+        updateBrilliant();
         if (board && currentLines.length && lastFEN && settings.showMoveHints) {
             // Board flips can leave the FEN unchanged.
             const arrow = platform.getOverlayHost(board).querySelector('.cpp-best-move-arrow');
@@ -981,7 +1062,8 @@
         cancelAnalysis();
         pauseAccuracy();
         document.getElementById('chess-position-panel')?.remove();
-        document.querySelectorAll('.cpp-best-move-arrow, .cpp-hanging-overlay').forEach(element => element.remove());
+        document.querySelectorAll('.cpp-best-move-arrow, .cpp-hanging-overlay, .cpp-brilliant-arrow').forEach(element => element.remove());
+        brilliantKey = '';
     }
 
     function togglePanel() {
@@ -1058,8 +1140,8 @@
         // Clear arrows
         document.querySelectorAll('.cpp-best-move-arrow').forEach(el => el.remove());
         document.querySelectorAll('.cpp-hanging-overlay').forEach(el => el.remove());
-
-        // Update display
+        document.querySelectorAll('.cpp-brilliant-arrow').forEach(el => el.remove());
+        brilliantKey = '';
         const container = document.querySelector('.cpp-analysis-lines');
         if (container) {
             container.innerHTML = '<div class="cpp-no-analysis">Preparing analysis…</div>';
@@ -1069,7 +1151,7 @@
     settingsStore.subscribe((next, previous) => {
         settings = next;
         applyDisplaySettings();
-        const controls = ['safeMode', 'rating', 'progressive', 'targetRating', 'progressEvery', 'analysisDepth', 'sideToMove'];
+        const controls = ['safeMode', 'rating', 'progressive', 'targetRating', 'progressEvery', 'analysisDepth', 'sideToMove', 'showBrilliant'];
         if (controls.some(name => next[name] !== previous[name]) || next.completed < previous.completed) {
             resetAnalysisState();
             engineFailed = false;

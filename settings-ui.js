@@ -13,6 +13,7 @@
                         <label class="ca-toggle" for="${prefix}-bar"><span>Evaluation bar</span><input id="${prefix}-bar" name="showEvalBar" type="checkbox"></label>
                         <label class="ca-toggle" for="${prefix}-hints"><span>Move hints <small>Arrows and suggested move</small></span><input id="${prefix}-hints" name="showMoveHints" type="checkbox"></label>
                         <label class="ca-toggle" for="${prefix}-threats"><span>Threatened pieces <small>Markers on attacked pieces</small></span><input id="${prefix}-threats" name="showThreats" type="checkbox"></label>
+                        <label class="ca-toggle" for="${prefix}-brilliant"><span>Brilliant finder <small>Sacrificial candidates, full strength only</small></span><input id="${prefix}-brilliant" name="showBrilliant" type="checkbox"></label>
                     </fieldset>
                     <label for="${prefix}-turn">Side to move</label><select id="${prefix}-turn" name="sideToMove"><option value="auto">Auto · bottom side (you)</option><option value="w">White</option><option value="b">Black</option></select>
                     <p class="ca-help">Auto uses the side at the bottom of the board. Select White or Black to override it. Shortcuts: Alt+W White, Alt+B Black, Alt+A Auto, Alt+Q show/hide panel, Alt+H toggle move hints.</p>
@@ -38,7 +39,7 @@
         const status = container.querySelector('.ca-save-status');
         let pendingSaves = 0;
         function render(settings) {
-            for (const name of ['safeMode', 'rating', 'progressive', 'targetRating', 'progressEvery', 'analysisDepth', 'sideToMove', 'showEvalBar', 'showMoveHints', 'showThreats']) {
+            for (const name of ['safeMode', 'rating', 'progressive', 'targetRating', 'progressEvery', 'analysisDepth', 'sideToMove', 'showEvalBar', 'showMoveHints', 'showThreats', 'showBrilliant']) {
                 const control = container.querySelector(`[name="${name}"]`);
                 if (control.type === 'checkbox') control.checked = settings[name];
                 else control.value = String(settings[name]);

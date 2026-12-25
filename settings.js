@@ -17,7 +17,7 @@
         safeMode: false, rating: 1200, progressive: false,
         targetRating: 1800, progressEvery: 10, completed: 0,
         recentPositions: [], analysisDepth: 12, sideToMove: 'auto',
-        showEvalBar: true, showMoveHints: false, showThreats: true
+        showEvalBar: true, showMoveHints: false, showThreats: true, showBrilliant: false
     });
     const bounded = (value, fallback, min, max) =>
         Number.isFinite(Number(value)) ? Math.min(max, Math.max(min, Math.round(Number(value)))) : fallback;
@@ -39,7 +39,8 @@
             sideToMove: ['auto', 'w', 'b'].includes(input.sideToMove) ? input.sideToMove : 'auto',
             showEvalBar: input.showEvalBar !== false,
             showMoveHints: input.showMoveHints === true,
-            showThreats: input.showThreats !== false
+            showThreats: input.showThreats !== false,
+            showBrilliant: input.showBrilliant === true
         };
     }
 
@@ -55,7 +56,7 @@
         const level = LEVELS.find(item => item.rating === currentRating(settings));
         return settings.safeMode
             ? { limited: true, rating: level.rating, skill: level.skill, depth: level.depth, multiPV: 4, moveTime: 4000 }
-            : { limited: false, rating: null, skill: 20, depth: settings.analysisDepth, multiPV: 3, moveTime: 5000 };
+            : { limited: false, rating: null, skill: 20, depth: settings.analysisDepth, multiPV: settings.showBrilliant ? 5 : 3, moveTime: 5000 };
     }
 
     function recordPosition(input, fen) {
