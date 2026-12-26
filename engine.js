@@ -82,7 +82,8 @@
                     this.worker.postMessage('setoption name MultiPV value ' + config.multiPV);
                     this.worker.postMessage('position fen ' + fen);
                     this.searchTimer = setTimeout(() => this.fail(new Error('Analysis timed out. Try again.')), this.searchTimeout);
-                    this.worker.postMessage(`go depth ${config.depth} movetime ${config.moveTime}`);
+                    this.worker.postMessage(`go depth ${config.depth} movetime ${config.moveTime}` +
+                        (config.searchMoves?.length ? ' searchmoves ' + config.searchMoves.join(' ') : ''));
                 }).catch(error => { if (this.active === job) this.fail(error); });
             });
         }

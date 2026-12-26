@@ -5,6 +5,7 @@
         const prefix = 'ca-settings-' + (++instance);
         const { LEVELS, currentRating } = root.ChessAnalyzerSettings;
         const options = LEVELS.map(level => `<option value="${level.rating}">${level.rating} · ${level.name}</option>`).join('');
+        const maiaOptions = Array.from({ length: 21 }, (_, index) => 600 + index * 100).map(rating => `<option value="${rating}">${rating}</option>`).join('');
         container.innerHTML = `
             <details class="ca-settings" ${open ? 'open' : ''}>
                 <summary>Settings <span class="ca-mode-summary"></span></summary>
@@ -15,6 +16,11 @@
                         <label class="ca-toggle" for="${prefix}-threats"><span>Threatened pieces <small>Markers on attacked pieces</small></span><input id="${prefix}-threats" name="showThreats" type="checkbox"></label>
                         <label class="ca-toggle" for="${prefix}-brilliant"><span>Brilliant finder <small>Sacrificial candidates, full strength only</small></span><input id="${prefix}-brilliant" name="showBrilliant" type="checkbox"></label>
                     </fieldset>
+                    <label for="${prefix}-hinteng">Hints from</label><select id="${prefix}-hinteng" name="hintEngine"><option value="stockfish">Stockfish · best moves</option><option value="maia">Maia · human-like moves</option></select>
+                    <div class="ca-maia">
+                        <label for="${prefix}-maia">Maia rating</label><select id="${prefix}-maia" name="maiaRating">${maiaOptions}</select>
+                        <p class="ca-help">Shows the 3 moves a player of this rating is most likely to choose, with their probability, then Stockfish's evaluation next to it (colours rank the moves by that evaluation). A blue arrow adds Stockfish's best move when Maia did not list it. Safe mode shows probabilities only. The evaluation bar and accuracy still use Stockfish.</p>
+                    </div>
                     <label for="${prefix}-turn">Side to move</label><select id="${prefix}-turn" name="sideToMove"><option value="auto">Auto · bottom side (you)</option><option value="w">White</option><option value="b">Black</option></select>
                     <p class="ca-help">Auto uses the side at the bottom of the board. Select White or Black to override it. Shortcuts: Alt+W White, Alt+B Black, Alt+A Auto, Alt+Q show/hide panel, Alt+H toggle move hints.</p>
                     <label class="ca-toggle" for="${prefix}-safe"><span>Safe mode <small>Reduced engine strength</small></span><input id="${prefix}-safe" name="safeMode" type="checkbox" aria-describedby="${prefix}-note"></label>
@@ -39,7 +45,7 @@
         const status = container.querySelector('.ca-save-status');
         let pendingSaves = 0;
         function render(settings) {
-            for (const name of ['safeMode', 'rating', 'progressive', 'targetRating', 'progressEvery', 'analysisDepth', 'sideToMove', 'showEvalBar', 'showMoveHints', 'showThreats', 'showBrilliant']) {
+            for (const name of ['safeMode', 'rating', 'progressive', 'targetRating', 'progressEvery', 'analysisDepth', 'sideToMove', 'showEvalBar', 'showMoveHints', 'showThreats', 'showBrilliant', 'hintEngine', 'maiaRating']) {
                 const control = container.querySelector(`[name="${name}"]`);
                 if (control.type === 'checkbox') control.checked = settings[name];
                 else control.value = String(settings[name]);
@@ -47,6 +53,7 @@
             fields.disabled = !settings.safeMode;
             fields.hidden = !settings.safeMode;
             container.querySelector('.ca-full-strength').hidden = settings.safeMode;
+            container.querySelector('.ca-maia').hidden = settings.hintEngine !== 'maia';
             container.querySelector('.ca-progression').hidden = !settings.progressive;
             container.querySelector('.ca-rating-label').textContent = settings.progressive ? 'Starting rating' : 'Rating level';
             const rating = currentRating(settings);
@@ -75,7 +82,7 @@
         container.addEventListener('change', event => {
             const control = event.target;
             if (!control.name) return;
-            const value = control.type === 'checkbox' ? control.checked : control.name === 'sideToMove' ? control.value : Number(control.value);
+            const value = control.type === 'checkbox' ? control.checked : ['sideToMove', 'hintEngine'].includes(control.name) ? control.value : Number(control.value);
             save(settings => ChessAnalyzerSettings.editSetting(settings, control.name, value));
         });
         container.querySelector('.ca-reset').addEventListener('click', () => save({ completed: 0 }));
