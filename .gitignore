@@ -1,5 +1,4 @@
 .DS_Store
 node_modules/
 image.png
-maia/maia3_simplified.onnx
-maia/ort/*.wasm
+maia/

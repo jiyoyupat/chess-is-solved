@@ -31,6 +31,14 @@
     let analysisGeneration = 0;
     let activeConfig = null;
     let selectedLine = null;
+    // Maia hints: { move, moves, prob } for the likeliest moves, plus its win chance for the side to move.
+    const maia = new MaiaClient();
+    let maiaLines = [];
+    let maiaWin = null;
+    let maiaScores = {};
+    let maiaProbs = {};
+    let maiaState = 'idle';
+    let maiaError = '';
     let engineFailed = false;
     let panelSuppressed = false;
     let panelController = null;
@@ -60,6 +68,8 @@
     const engine = new AnalyzerEngine(createEngineWorker);
     // A separate engine scores played moves so it never interrupts the live analysis.
     const accuracyEngine = new AnalyzerEngine(createEngineWorker);
+    // A third one scores the moves Maia suggests, so they can be marked as mistakes.
+    const markEngine = new AnalyzerEngine(createEngineWorker);
     const START_PLACEMENT = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR';
     const accuracyScores = { w: [], b: [] };
     const accuracyJobs = [];
@@ -246,6 +256,7 @@
     function cancelAnalysis() {
         analysisGeneration++;
         engine.cancel();
+        markEngine.cancel();
         isAnalyzing = false;
     }
 
@@ -301,11 +312,188 @@
         // would leak a full-strength suggestion instead of the chosen level.
         if (!activeConfig?.limited) {
             displayAnalysisLines();
-            highlightAnalysisMoves(currentLines);
+            highlightAnalysisMoves(hintLines());
         }
     }
 
     let oldDepth = 0;
+
+    const usingMaia = () => settings.hintEngine === 'maia';
+
+    // The lines drawn as arrows: Maia's when chosen, else Stockfish's (only its one pick in Safe mode).
+    function hintLines() {
+        if (usingMaia()) return maiaHints();
+        return activeConfig?.limited ? (selectedLine ? [selectedLine] : []) : currentLines;
+    }
+
+    function clearMaia() {
+        maiaLines = [];
+        maiaWin = null;
+        maiaScores = {};
+        maiaProbs = {};
+        maiaState = 'idle';
+        maiaError = '';
+    }
+
+    // Stockfish's score for each Maia move (side to move's view), found by
+    // searching only those moves. Not run in Safe mode, which hides full strength.
+    async function scoreMaiaMoves(fen, generation) {
+        if (settings.safeMode || !maiaLines.length) return;
+        const found = {};
+        let lastDraw = 0;
+        const redraw = () => {
+            maiaScores = { ...found };
+            displayAnalysisLines();
+            highlightAnalysisMoves(hintLines());
+        };
+        try {
+            // Marks only need a rough score, so search shallower than the main analysis and show results as they arrive.
+            await markEngine.analyze(fen, {
+                skill: 20, depth: Math.min(settings.analysisDepth, 10), multiPV: maiaLines.length, moveTime: 2500,
+                searchMoves: maiaLines.map(line => line.move)
+            }, info => {
+                if (generation !== analysisGeneration) return;
+                const depth = Number(/ depth (\d+)/.exec(info)?.[1]);
+                const score = /score (cp|mate) (-?\d+)/.exec(info);
+                const move = / pv ([a-h][1-8][a-h][1-8][qrbn]?)/.exec(info)?.[1];
+                if (!score || !move || /bound/.test(info) || !(depth >= (found[move]?.depth ?? 0))) return;
+                found[move] = { depth, type: score[1], value: Number(score[2]) };
+                if (depth >= 6 && Date.now() - lastDraw > 200) {
+                    lastDraw = Date.now();
+                    redraw();
+                }
+            });
+            if (generation !== analysisGeneration) return;
+            redraw();
+        } catch (error) {
+            // Marks are optional: a cancelled or failed check just leaves them out.
+        }
+    }
+
+    // Rank key of a Stockfish score from the mover's view; higher is better.
+    const scoreKey = score => score.type === 'mate' ? (score.value > 0 ? 1e5 - score.value : -1e5 - score.value) : score.value;
+    const percent = prob => prob < 0.005 ? '<1%' : `${Math.round(prob * 100)}%`;
+
+    // Win chance given up against Stockfish's best move: ?! 10%, ? 20%, ?? 30% (Lichess's steps).
+    // Waits for a reasonably deep best move so a shallow one does not flag good moves.
+    // Side to move's win chance (0-100) for a Stockfish score.
+    function moverChance(score) {
+        const turn = currentAnalysisFEN.split(' ')[1] || 'w';
+        return turn === 'w' ? whiteWinPercent(score, turn) : 100 - whiteWinPercent(score, turn);
+    }
+
+    function maiaMark(score) {
+        const best = currentLines[0];
+        if (settings.safeMode || !score || !best?.score || !(best.depth >= 8)) return '';
+        const loss = moverChance(best.score) - moverChance(score);
+        return loss >= 30 ? '??' : loss >= 20 ? '?' : loss >= 10 ? '?!' : '';
+    }
+
+    // Maia's probability under which a good move counts as hard (!!) or not easy (!) for a human to find.
+    const HARD_TO_FIND = 0.1;
+    const NOT_EASY_TO_FIND = 0.3;
+
+    // A good move (within 10% win chance of Stockfish's best) that Maia seldom plays: ! not easy, !! hard to find.
+    function maiaFind(score, prob) {
+        const best = currentLines[0];
+        if (settings.safeMode || !score || prob === undefined || !best?.score || !(best.depth >= 8)) return '';
+        if (moverChance(best.score) - moverChance(score) >= 10) return '';
+        return prob < HARD_TO_FIND ? '!!' : prob < NOT_EASY_TO_FIND ? '!' : '';
+    }
+
+    // A sentence on how hard the position is for a human of Maia's rating: whether the likely moves are
+    // blunders, and how rarely Maia would find Stockfish's best move. Needs finished Stockfish scores.
+    function maiaNote() {
+        const best = currentLines[0];
+        if (settings.safeMode || isAnalyzing || !best?.score || !(best.depth >= 8) || !maiaLines.length ||
+            !maiaLines.every(line => maiaScores[line.move])) return '';
+        const bestChance = moverChance(best.score);
+        const loss = line => bestChance - moverChance(maiaScores[line.move]);
+        const blunders = maiaLines.filter(line => line.move !== best.move && loss(line) >= 20);
+        const blunderProb = blunders.reduce((sum, line) => sum + line.prob, 0);
+        const bestProb = maiaLines.find(line => line.move === best.move)?.prob ?? maiaProbs[best.move];
+        const second = currentLines[1]?.score;
+        const only = second && bestChance - moverChance(second) >= 20;
+        const result = bestChance >= 75 ? 'an overwhelming winning advantage' : bestChance >= 40 ? 'the balance' : 'the best chance of survival';
+        const parts = [];
+        if (blunders.length && blunderProb >= 0.25) {
+            parts.push(`Tread carefully, this position is treacherous! It is easy to go astray with tempting blunders like ${sanMove(blunders[0].move)}.`);
+        }
+        const bestName = sanMove(best.move);
+        const difficulty = bestProb === undefined ? '' : bestProb < HARD_TO_FIND ? `, and it is hard for human players to find (${percent(bestProb)} at this rating)`
+            : bestProb < NOT_EASY_TO_FIND ? `, and it is not easy to find (${percent(bestProb)} at this rating)` : '';
+        if (only) parts.push(`Only ${bestName} gives ${result}${difficulty}.`);
+        else if (best.move === maiaLines[0].move) parts.push(`The most likely move ${bestName} is also the best move.`);
+        else parts.push(`${bestName} is the best move${difficulty}.`);
+        return parts.join(' ');
+    }
+
+    // Maia's moves as arrows, coloured by Maia's rank until Stockfish has scored all of them, then by
+    // Stockfish's rank among them. A blue extra arrow is Stockfish's best move when Maia's list lacks it.
+    // Safe mode shows only percentages: evaluations would reveal full strength.
+    function maiaHints() {
+        const showEval = !settings.safeMode;
+        const scored = showEval && maiaLines.length > 0 && maiaLines.every(line => maiaScores[line.move]);
+        const order = maiaLines.map((line, index) => index);
+        if (scored) order.sort((a, b) => scoreKey(maiaScores[maiaLines[b].move]) - scoreKey(maiaScores[maiaLines[a].move]));
+        const hints = maiaLines.map((line, index) => {
+            const score = showEval ? maiaScores[line.move] : null;
+            const mark = maiaMark(score) || maiaFind(score, line.prob);
+            return {
+                ...line, score, mark, colorIndex: order.indexOf(index),
+                label: `${percent(line.prob)}${score ? ` (${formatScore(score)})` : ''}${mark ? ` ${mark}` : ''}`
+            };
+        });
+        const best = showEval && !isAnalyzing ? currentLines[0] : null;
+        const prob = best ? maiaProbs[best.move] : undefined;
+        if (best?.score && prob !== undefined && !maiaLines.some(line => line.move === best.move)) {
+            const mark = maiaFind(best.score, prob);
+            hints.push({
+                move: best.move, moves: [best.move], prob, score: best.score, mark, colorIndex: 3,
+                label: `${percent(prob)} (${formatScore(best.score)})${mark ? ` ${mark}` : ''}`
+            });
+        }
+        return hints;
+    }
+
+    // Maia's probability for Stockfish's best move, so it can be drawn when Maia did not list it.
+    async function probeBestMove(fen, generation) {
+        const move = currentLines[0]?.move;
+        if (!usingMaia() || settings.safeMode || isAnalyzing || !move || maiaProbs[move] !== undefined ||
+            maiaState !== 'ready' || maiaLines.some(line => line.move === move)) return;
+        try {
+            const { probs } = await maia.probabilities(fen, settings.maiaRating, [move]);
+            if (generation !== analysisGeneration) return;
+            maiaProbs[move] = probs[move];
+            displayAnalysisLines();
+            highlightAnalysisMoves(hintLines());
+        } catch (error) {
+            // The extra arrow is optional.
+        }
+    }
+
+    async function analyzeMaia(fen, generation) {
+        clearMaia();
+        if (!usingMaia()) return;
+        maiaState = 'thinking';
+        try {
+            const result = await maia.analyze(fen, settings.maiaRating, 3);
+            if (generation !== analysisGeneration) return;
+            maiaLines = result.moves.map(({ move, prob }) => ({ move, moves: [move], prob, score: null }));
+            maiaWin = result.win;
+            maiaState = maiaLines.length ? 'ready' : 'none';
+        } catch (error) {
+            if (generation !== analysisGeneration) return;
+            maiaState = 'error';
+            maiaError = error.message || 'Maia failed. Try again.';
+        }
+        displayAnalysisLines();
+        highlightAnalysisMoves(hintLines());
+        if (maiaState === 'ready') {
+            scoreMaiaMoves(fen, generation);
+            probeBestMove(fen, generation);
+        }
+    }
 
     async function analyzePosition() {
         // During a promotion the site can briefly show a pawn on the last rank.
@@ -316,6 +504,7 @@
             lastFEN = '';
             currentLines = [];
             selectedLine = null;
+            clearMaia();
             highlightAnalysisMoves([]);
             const needsTurn = !turn && Object.keys(positions).length > 0;
             updateEngineStatus(needsTurn ? 'Choose the side to move' : 'Waiting for a valid board');
@@ -340,6 +529,8 @@
         displayAnalysisLines();
         updateDepthDisplay(0);
         updateEngineStatus(engine.ready ? 'Thinking…' : 'Loading engine…');
+        analyzeMaia(fen, generation);
+        displayAnalysisLines();
         try {
             const move = await engine.analyze(fen, activeConfig, info => {
                 if (generation === analysisGeneration) parseEngineInfo(info);
@@ -355,9 +546,10 @@
             }
             selectedLine = currentLines.find(line => line?.move === move) || { move, moves: [move], score: null };
             isAnalyzing = false;
+            probeBestMove(fen, generation);
             updateEngineStatus(activeConfig.limited ? `Safe mode · ≈${activeConfig.rating}` : 'Done');
             displayAnalysisLines();
-            highlightAnalysisMoves(activeConfig.limited ? [selectedLine] : currentLines);
+            highlightAnalysisMoves(hintLines());
             // Progress is awarded once per recent distinct position, only after
             // an accepted result. Changes while the search ran cancel that job.
             if (searchSettings.safeMode && searchSettings.progressive) {
@@ -630,7 +822,7 @@
         bar.title = `${label} (White's view) · White ${Math.round(percent)}%`;
     }
 
-    const LINE_COLORS = ['#22c55e', '#f97316', '#ef4444']; // Green, Orange, Red
+    const LINE_COLORS = ['#22c55e', '#f97316', '#ef4444', '#3b82f6']; // Green, Orange, Red, Blue
 
     // ============= BRILLIANT CANDIDATES =============
     // A candidate is a top engine line that gives up material (at least a minor
@@ -714,6 +906,23 @@
         return ChessSan.line(currentAnalysisFEN, [move], 1)[0] || formatMove(move);
     }
 
+    function renderMaiaHints() {
+        if (maiaState === 'error') return `<div class="cpp-no-analysis">Maia unavailable: ${maiaError.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`)}</div>`;
+        if (maiaState === 'none') return '<div class="cpp-no-analysis">No legal moves — checkmate or stalemate.</div>';
+        if (maiaState !== 'ready' || !maiaLines.length) return '<div class="cpp-no-analysis">Maia is thinking…</div>';
+        const hints = maiaHints();
+        const rows = hints.map(line =>
+            `<div class="cpp-pv-line"><span class="cpp-pv-score" style="color:${LINE_COLORS[line.colorIndex]}">${percent(line.prob)}</span><span class="cpp-pv-moves">${sanMove(line.move)}${line.score ? ` <small>(${formatScore(line.score)})</small>` : ''}${line.mark ? ` <b style="color:${line.mark.includes('?') ? '#ef4444' : '#1baca6'}">${line.mark}</b>` : ''}</span></div>`).join('');
+        const note = maiaNote();
+        return `
+            <div class="cpp-eval-message cpp-eval-neutral">
+                <span class="cpp-eval-text">Maia ≈${settings.maiaRating} · side to move wins ${Math.round(maiaWin * 100)}%</span>
+            </div>
+            <div class="cpp-best-move-display"><span class="cpp-best-label">Most likely move:</span> <span class="cpp-best-move">${sanMove(maiaLines[0].move)}</span> <span class="cpp-best-eval">(${percent(maiaLines[0].prob)})</span></div>
+            <div class="cpp-pv-lines">${rows}</div>${note ? `
+            <div class="cpp-maia-note">${note}</div>` : ''}`;
+    }
+
     function displayAnalysisLines() {
         const container = document.querySelector('.cpp-analysis-lines');
         if (!container) return;
@@ -721,6 +930,11 @@
         updateBrilliant();
         if (!settings.showMoveHints) {
             container.innerHTML = '<div class="cpp-no-analysis">Move hints are hidden. Turn them on in Settings.</div>';
+            return;
+        }
+
+        if (usingMaia()) {
+            container.innerHTML = renderMaiaHints();
             return;
         }
 
@@ -748,7 +962,7 @@
 
         // Safe mode shows only its chosen move, never the engine's own lines.
         if (!activeConfig?.limited) {
-            const rows = currentLines.slice(0, 3).map((line, index) => {
+            const rows = currentLines.slice(0, 4).map((line, index) => {
                 const moves = line ? ChessSan.line(currentAnalysisFEN, line.moves, 8) : [];
                 if (!moves.length) return '';
                 return `<div class="cpp-pv-line"><span class="cpp-pv-score" style="color:${LINE_COLORS[index]}">${formatScore(line.score)}</span><span class="cpp-pv-moves">${moves.join(' ')}</span></div>`;
@@ -791,7 +1005,7 @@
         svgContent += `</defs>`;
 
         // Draw arrows (reverse order so best is on top)
-        for (let i = Math.min(lines.length, 3) - 1; i >= 0; i--) {
+        for (let i = Math.min(lines.length, 4) - 1; i >= 0; i--) {
             const line = lines[i];
             if (!line || !line.move) continue;
 
@@ -799,13 +1013,14 @@
             const to = line.move.substring(2, 4);
             const fromCoords = getSquareCoords(from);
             const toCoords = getSquareCoords(to);
-            const color = colors[i] || colors[0];
-            const scoreStr = formatScore(line.score);
+            const colorIndex = line.colorIndex ?? i;
+            const color = colors[colorIndex] || colors[0];
+            const scoreStr = line.label ?? formatScore(line.score);
 
             svgContent += `
                 <line x1="${fromCoords.x}" y1="${fromCoords.y}" x2="${toCoords.x}" y2="${toCoords.y}" 
                     stroke="${color}" stroke-width="${6 - i}" stroke-opacity="0.9" 
-                    marker-end="url(#cpp-arrow-${i})" stroke-linecap="round"/>
+                    marker-end="url(#cpp-arrow-${colorIndex})" stroke-linecap="round"/>
                 <circle cx="${fromCoords.x}" cy="${fromCoords.y}" r="${6 - i}" fill="${color}" fill-opacity="0.6"/>
             `;
 
@@ -1026,7 +1241,7 @@
         updateAccuracyDisplay();
         if (hintsShown !== settings.showMoveHints) {
             hintsShown = settings.showMoveHints;
-            highlightAnalysisMoves(activeConfig?.limited ? (selectedLine ? [selectedLine] : []) : currentLines);
+            highlightAnalysisMoves(hintLines());
             displayAnalysisLines();
         }
     }
@@ -1040,11 +1255,11 @@
         const attackAnalysis = analyzeAttacksDefenses(getBoardPosition(board));
         highlightHangingPieces(settings.showThreats ? attackAnalysis : {});
         updateBrilliant();
-        if (board && currentLines.length && lastFEN && settings.showMoveHints) {
+        if (board && hintLines().length && lastFEN && settings.showMoveHints) {
             // Board flips can leave the FEN unchanged.
             const arrow = platform.getOverlayHost(board).querySelector('.cpp-best-move-arrow');
             if (!arrow || arrow.dataset.flipped !== String(isBoardFlipped(board))) {
-                highlightAnalysisMoves(activeConfig?.limited ? (selectedLine ? [selectedLine] : []) : currentLines);
+                highlightAnalysisMoves(hintLines());
                 displayAnalysisLines();
             }
         }
@@ -1132,6 +1347,7 @@
         cancelAnalysis();
         currentLines = [];
         selectedLine = null;
+        clearMaia();
         lastFEN = '';
         currentAnalysisFEN = '';
         oldDepth = 0;
@@ -1151,7 +1367,7 @@
     settingsStore.subscribe((next, previous) => {
         settings = next;
         applyDisplaySettings();
-        const controls = ['safeMode', 'rating', 'progressive', 'targetRating', 'progressEvery', 'analysisDepth', 'sideToMove', 'showBrilliant'];
+        const controls = ['safeMode', 'rating', 'progressive', 'targetRating', 'progressEvery', 'analysisDepth', 'sideToMove', 'showBrilliant', 'hintEngine', 'maiaRating'];
         if (controls.some(name => next[name] !== previous[name]) || next.completed < previous.completed) {
             resetAnalysisState();
             engineFailed = false;

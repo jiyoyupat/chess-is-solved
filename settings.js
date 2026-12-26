@@ -17,7 +17,8 @@
         safeMode: false, rating: 1200, progressive: false,
         targetRating: 1800, progressEvery: 10, completed: 0,
         recentPositions: [], analysisDepth: 12, sideToMove: 'auto',
-        showEvalBar: true, showMoveHints: false, showThreats: true, showBrilliant: false
+        showEvalBar: true, showMoveHints: false, showThreats: true, showBrilliant: false,
+        hintEngine: 'stockfish', maiaRating: 1500
     });
     const bounded = (value, fallback, min, max) =>
         Number.isFinite(Number(value)) ? Math.min(max, Math.max(min, Math.round(Number(value)))) : fallback;
@@ -40,7 +41,9 @@
             showEvalBar: input.showEvalBar !== false,
             showMoveHints: input.showMoveHints === true,
             showThreats: input.showThreats !== false,
-            showBrilliant: input.showBrilliant === true
+            showBrilliant: input.showBrilliant === true,
+            hintEngine: input.hintEngine === 'maia' ? 'maia' : 'stockfish',
+            maiaRating: bounded(Math.round(Number(input.maiaRating) / 100) * 100, 1500, 1100, 1900)
         };
     }
 
@@ -56,7 +59,7 @@
         const level = LEVELS.find(item => item.rating === currentRating(settings));
         return settings.safeMode
             ? { limited: true, rating: level.rating, skill: level.skill, depth: level.depth, multiPV: 4, moveTime: 4000 }
-            : { limited: false, rating: null, skill: 20, depth: settings.analysisDepth, multiPV: settings.showBrilliant ? 5 : 3, moveTime: 5000 };
+            : { limited: false, rating: null, skill: 20, depth: settings.analysisDepth, multiPV: settings.showBrilliant ? 5 : 4, moveTime: 5000 };
     }
 
     function recordPosition(input, fen) {
