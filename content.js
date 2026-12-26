@@ -376,13 +376,56 @@
 
     // Win chance given up against Stockfish's best move: ?! 10%, ? 20%, ?? 30% (Lichess's steps).
     // Waits for a reasonably deep best move so a shallow one does not flag good moves.
+    // Side to move's win chance (0-100) for a Stockfish score.
+    function moverChance(score) {
+        const turn = currentAnalysisFEN.split(' ')[1] || 'w';
+        return turn === 'w' ? whiteWinPercent(score, turn) : 100 - whiteWinPercent(score, turn);
+    }
+
     function maiaMark(score) {
         const best = currentLines[0];
         if (settings.safeMode || !score || !best?.score || !(best.depth >= 8)) return '';
-        const turn = currentAnalysisFEN.split(' ')[1] || 'w';
-        const chance = value => turn === 'w' ? whiteWinPercent(value, turn) : 100 - whiteWinPercent(value, turn);
-        const loss = chance(best.score) - chance(score);
+        const loss = moverChance(best.score) - moverChance(score);
         return loss >= 30 ? '??' : loss >= 20 ? '?' : loss >= 10 ? '?!' : '';
+    }
+
+    // Maia's probability under which a good move counts as hard (!!) or not easy (!) for a human to find.
+    const HARD_TO_FIND = 0.1;
+    const NOT_EASY_TO_FIND = 0.3;
+
+    // A good move (within 10% win chance of Stockfish's best) that Maia seldom plays: ! not easy, !! hard to find.
+    function maiaFind(score, prob) {
+        const best = currentLines[0];
+        if (settings.safeMode || !score || prob === undefined || !best?.score || !(best.depth >= 8)) return '';
+        if (moverChance(best.score) - moverChance(score) >= 10) return '';
+        return prob < HARD_TO_FIND ? '!!' : prob < NOT_EASY_TO_FIND ? '!' : '';
+    }
+
+    // A sentence on how hard the position is for a human of Maia's rating: whether the likely moves are
+    // blunders, and how rarely Maia would find Stockfish's best move. Needs finished Stockfish scores.
+    function maiaNote() {
+        const best = currentLines[0];
+        if (settings.safeMode || isAnalyzing || !best?.score || !(best.depth >= 8) || !maiaLines.length ||
+            !maiaLines.every(line => maiaScores[line.move])) return '';
+        const bestChance = moverChance(best.score);
+        const loss = line => bestChance - moverChance(maiaScores[line.move]);
+        const blunders = maiaLines.filter(line => line.move !== best.move && loss(line) >= 20);
+        const blunderProb = blunders.reduce((sum, line) => sum + line.prob, 0);
+        const bestProb = maiaLines.find(line => line.move === best.move)?.prob ?? maiaProbs[best.move];
+        const second = currentLines[1]?.score;
+        const only = second && bestChance - moverChance(second) >= 20;
+        const result = bestChance >= 75 ? 'an overwhelming winning advantage' : bestChance >= 40 ? 'the balance' : 'the best chance of survival';
+        const parts = [];
+        if (blunders.length && blunderProb >= 0.25) {
+            parts.push(`Tread carefully, this position is treacherous! It is easy to go astray with tempting blunders like ${sanMove(blunders[0].move)}.`);
+        }
+        const bestName = sanMove(best.move);
+        const difficulty = bestProb === undefined ? '' : bestProb < HARD_TO_FIND ? `, and it is hard for human players to find (${percent(bestProb)} at this rating)`
+            : bestProb < NOT_EASY_TO_FIND ? `, and it is not easy to find (${percent(bestProb)} at this rating)` : '';
+        if (only) parts.push(`Only ${bestName} gives ${result}${difficulty}.`);
+        else if (best.move === maiaLines[0].move) parts.push(`The most likely move ${bestName} is also the best move.`);
+        else parts.push(`${bestName} is the best move${difficulty}.`);
+        return parts.join(' ');
     }
 
     // Maia's moves as arrows, coloured by Maia's rank until Stockfish has scored all of them, then by
@@ -395,7 +438,7 @@
         if (scored) order.sort((a, b) => scoreKey(maiaScores[maiaLines[b].move]) - scoreKey(maiaScores[maiaLines[a].move]));
         const hints = maiaLines.map((line, index) => {
             const score = showEval ? maiaScores[line.move] : null;
-            const mark = maiaMark(score);
+            const mark = maiaMark(score) || maiaFind(score, line.prob);
             return {
                 ...line, score, mark, colorIndex: order.indexOf(index),
                 label: `${percent(line.prob)}${score ? ` (${formatScore(score)})` : ''}${mark ? ` ${mark}` : ''}`
@@ -404,9 +447,10 @@
         const best = showEval && !isAnalyzing ? currentLines[0] : null;
         const prob = best ? maiaProbs[best.move] : undefined;
         if (best?.score && prob !== undefined && !maiaLines.some(line => line.move === best.move)) {
+            const mark = maiaFind(best.score, prob);
             hints.push({
-                move: best.move, moves: [best.move], prob, score: best.score, colorIndex: 3,
-                label: `${percent(prob)} (${formatScore(best.score)})`
+                move: best.move, moves: [best.move], prob, score: best.score, mark, colorIndex: 3,
+                label: `${percent(prob)} (${formatScore(best.score)})${mark ? ` ${mark}` : ''}`
             });
         }
         return hints;
@@ -868,13 +912,15 @@
         if (maiaState !== 'ready' || !maiaLines.length) return '<div class="cpp-no-analysis">Maia is thinking…</div>';
         const hints = maiaHints();
         const rows = hints.map(line =>
-            `<div class="cpp-pv-line"><span class="cpp-pv-score" style="color:${LINE_COLORS[line.colorIndex]}">${percent(line.prob)}</span><span class="cpp-pv-moves">${sanMove(line.move)}${line.score ? ` <small>(${formatScore(line.score)})</small>` : ''}${line.mark ? ` <b style="color:#ef4444">${line.mark}</b>` : ''}</span></div>`).join('');
+            `<div class="cpp-pv-line"><span class="cpp-pv-score" style="color:${LINE_COLORS[line.colorIndex]}">${percent(line.prob)}</span><span class="cpp-pv-moves">${sanMove(line.move)}${line.score ? ` <small>(${formatScore(line.score)})</small>` : ''}${line.mark ? ` <b style="color:${line.mark.includes('?') ? '#ef4444' : '#1baca6'}">${line.mark}</b>` : ''}</span></div>`).join('');
+        const note = maiaNote();
         return `
             <div class="cpp-eval-message cpp-eval-neutral">
                 <span class="cpp-eval-text">Maia ≈${settings.maiaRating} · side to move wins ${Math.round(maiaWin * 100)}%</span>
             </div>
             <div class="cpp-best-move-display"><span class="cpp-best-label">Most likely move:</span> <span class="cpp-best-move">${sanMove(maiaLines[0].move)}</span> <span class="cpp-best-eval">(${percent(maiaLines[0].prob)})</span></div>
-            <div class="cpp-pv-lines">${rows}</div>`;
+            <div class="cpp-pv-lines">${rows}</div>${note ? `
+            <div class="cpp-maia-note">${note}</div>` : ''}`;
     }
 
     function displayAnalysisLines() {
