@@ -12,10 +12,10 @@
    },
    "content_scripts": [ {
       "css": [ "content.css", "settings.css" ],
-      "js": [ "settings.js", "settings-ui.js", "engine.js", "position.js", "chessground.js", "chesstempo.js", "platforms.js", "san.js", "content.js" ],
+      "js": [ "settings.js", "settings-ui.js", "engine.js", "position.js", "chessground.js", "chesstempo.js", "platforms.js", "content.js" ],
       "matches": [ "*://*.chess.com/*", "https://lichess.org/*", "https://playstrategy.org/*", "https://www.pychess.org/*", "https://*.chesstempo.com/*" ]
    } ],
-   "description": "Analyze Chess.com, Lichess, ChessTempo, PlayStrategy and PyChess boards with local Stockfish and best-move arrows.",
+   "description": "Lightweight evaluation bar, move accuracy and threatened-piece markers for Chess.com, Lichess, ChessTempo, PlayStrategy and PyChess.",
    "host_permissions": [ "*://*.chess.com/*", "https://lichess.org/*", "https://playstrategy.org/*", "https://www.pychess.org/*", "https://*.chesstempo.com/*" ],
    "icons": {
       "128": "icons/icon128.png",

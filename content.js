@@ -1,5 +1,5 @@
-// Chess Analyzer Pro - Content Script
-// Full-featured chess analysis with Stockfish engine, multi-PV, and attack detection
+// Chess Analyzer Pro (Lite) - Content Script
+// Evaluation bar, move accuracy and threatened-piece markers.
 
 (function () {
     'use strict';
@@ -30,7 +30,6 @@
     let currentAnalysisFEN = '';
     let analysisGeneration = 0;
     let activeConfig = null;
-    let selectedLine = null;
     let engineFailed = false;
     let panelSuppressed = false;
     let panelController = null;
@@ -290,19 +289,11 @@
             };
         }
 
-        // Update display LIVE on ANY variation update
-        // We want to see moves immediately, even if they aren't the primary line yet
         if (depth > oldDepth) {
             oldDepth = depth;
             updateDepthDisplay(depth);
         }
-
-        // Skill Level chooses a move at search completion. Showing PV 1 here
-        // would leak a full-strength suggestion instead of the chosen level.
-        if (!activeConfig?.limited) {
-            displayAnalysisLines();
-            highlightAnalysisMoves(currentLines);
-        }
+        updateEvalBar();
     }
 
     let oldDepth = 0;
@@ -315,14 +306,9 @@
             if (isAnalyzing) cancelAnalysis();
             lastFEN = '';
             currentLines = [];
-            selectedLine = null;
-            highlightAnalysisMoves([]);
+            updateEvalBar();
             const needsTurn = !turn && Object.keys(positions).length > 0;
-            updateEngineStatus(needsTurn ? 'Choose the side to move' : 'Waiting for a valid board');
-            const container = document.querySelector('.cpp-analysis-lines');
-            if (container) container.textContent = needsTurn
-                ? 'Select White or Black in the Side to move setting.'
-                : 'Waiting for a complete chess position.';
+            updateEngineStatus(needsTurn ? 'Choose the side to move in Settings' : 'Waiting for a valid board');
             return;
         }
         if (fen === lastFEN) return;
@@ -332,12 +318,9 @@
         currentAnalysisFEN = fen;
         isAnalyzing = true;
         currentLines = [];
-        selectedLine = null;
         oldDepth = 0;
         activeConfig = ChessAnalyzerSettings.engineConfig(settings);
-        const searchSettings = settings;
-        highlightAnalysisMoves([]);
-        displayAnalysisLines();
+        updateEvalBar();
         updateDepthDisplay(0);
         updateEngineStatus(engine.ready ? 'Thinking…' : 'Loading engine…');
         try {
@@ -348,29 +331,16 @@
             if (getBoard() !== board || fen !== readPosition().fen) { lastFEN = ''; return; }
             if (!move) {
                 currentLines = [];
-                highlightAnalysisMoves([]);
-                document.querySelector('.cpp-analysis-lines').textContent = 'No legal moves — checkmate or stalemate.';
+                updateEvalBar();
                 updateEngineStatus('Game over');
                 return;
             }
-            selectedLine = currentLines.find(line => line?.move === move) || { move, moves: [move], score: null };
             isAnalyzing = false;
-            updateEngineStatus(activeConfig.limited ? `Safe mode · ≈${activeConfig.rating}` : 'Done');
-            displayAnalysisLines();
-            highlightAnalysisMoves(activeConfig.limited ? [selectedLine] : currentLines);
-            // Progress is awarded once per recent distinct position, only after
-            // an accepted result. Changes while the search ran cancel that job.
-            if (searchSettings.safeMode && searchSettings.progressive) {
-                settingsStore.update(value => ChessAnalyzerSettings.recordPosition(value, fen)).catch(() => {
-                    updateEngineStatus('Analysis ready · progress could not be saved');
-                });
-            }
+            updateEngineStatus('Done');
         } catch (error) {
             if (error.name === 'AbortError' || generation !== analysisGeneration) return;
             engineFailed = true;
-            updateEngineStatus('Engine unavailable');
-            const container = document.querySelector('.cpp-analysis-lines');
-            if (container) container.textContent = error.message || 'Analysis failed. Try again.';
+            updateEngineStatus(error.message || 'Engine unavailable');
             const retry = document.querySelector('.cpp-retry');
             if (retry) retry.hidden = false;
         } finally {
@@ -379,64 +349,6 @@
     }
 
     // ============= DISPLAY FUNCTIONS =============
-    function formatMove(move) {
-        if (!move || move.length < 4) return move || '-';
-        const from = move.substring(0, 2);
-        const to = move.substring(2, 4);
-        const promotion = move.length > 4 ? '=' + move[4].toUpperCase() : '';
-        return `${from}→${to}${promotion}`;
-    }
-
-    function formatScore(score, forWhite = true) {
-        if (!score) return '?';
-
-        let value = score.value;
-        // Adjust for perspective
-        const turn = currentAnalysisFEN.split(' ')[1] || 'w';
-        if (turn === 'b') value = -value;
-
-        if (score.type === 'mate') {
-            return value > 0 ? `#${value}` : `#${value}`;
-        } else {
-            const pawns = (value / 100).toFixed(1);
-            return value >= 0 ? `+${pawns}` : pawns;
-        }
-    }
-
-    function getEvaluationMessage(score) {
-        if (!score) return { text: 'Suggestion ready', icon: '', class: 'neutral' };
-
-        const turn = currentAnalysisFEN.split(' ')[1] || 'w';
-        const amPlayingWhite = !isBoardFlipped();
-
-        let value = score.value;
-        // Adjust for the side to move
-        if (turn === 'b') value = -value;
-
-        // Now adjust for user's perspective (positive = good for user)
-        if (!amPlayingWhite) value = -value;
-
-        if (score.type === 'mate') {
-            if (value > 0) {
-                return { text: `Mate in ${Math.abs(score.value)}`, icon: '💀', class: 'winning' };
-            } else {
-                return { text: `Getting mated in ${Math.abs(score.value)}`, icon: '💀', class: 'losing' };
-            }
-        }
-
-        const pawns = value / 100;
-
-        if (pawns >= 5) return { text: 'Winning! Huge advantage', icon: '', class: 'winning' };
-        if (pawns >= 3) return { text: 'Great position! Clear advantage', icon: '', class: 'winning' };
-        if (pawns >= 1.5) return { text: 'Good position, you\'re ahead', icon: '', class: 'good' };
-        if (pawns >= 0.5) return { text: 'Slight advantage for you', icon: '', class: 'good' };
-        if (pawns > -0.5) return { text: 'Equal position', icon: '', class: 'neutral' };
-        if (pawns > -1.5) return { text: 'Opponent has slight edge', icon: '', class: 'bad' };
-        if (pawns > -3) return { text: 'Opponent has advantage', icon: '', class: 'bad' };
-        if (pawns > -5) return { text: 'Difficult position', icon: '', class: 'losing' };
-        return { text: 'Critical! Major disadvantage', icon: '', class: 'losing' };
-    }
-
     function updateEngineStatus(status) {
         const el = document.querySelector('.cpp-engine-status');
         if (el) el.textContent = status;
@@ -490,11 +402,6 @@
 
     function trackAccuracy() {
         if (!autoAnalyzeEnabled || engineFailed) return;
-        // Safe mode must not run a full-strength search in the background.
-        if (settings.safeMode) {
-            if (accuracyRunning || accuracyJobs.length || lastObservation) pauseAccuracy();
-            return;
-        }
         const { positions, fen } = readPosition();
         if (!fen) return;
         const [placement, , castling] = fen.split(' ');
@@ -590,11 +497,11 @@
     function updateAccuracyDisplay() {
         const box = document.querySelector('.cpp-accuracy');
         if (!box) return;
-        box.title = settings.safeMode ? 'Hidden in Safe mode' : 'Accuracy of the moves played in this game';
+        box.title = 'Accuracy of the moves played in this game';
         for (const color of ['w', 'b']) {
             const scores = accuracyScores[color];
             const item = box.querySelector(`.cpp-acc-${color}`);
-            const shown = !settings.safeMode && scores.length > 0;
+            const shown = scores.length > 0;
             item.querySelector('.cpp-acc-val').textContent = shown ? combinedAccuracy(scores).toFixed(1) + '%' : '–';
             item.title = shown ? `${scores.length} move${scores.length === 1 ? '' : 's'} scored` : '';
         }
@@ -605,14 +512,13 @@
         if (!bar) return;
         const fill = bar.querySelector('.cpp-eval-fill');
         const num = bar.querySelector('.cpp-eval-num');
-        // Safe mode hides the full-strength line, so the bar must not reveal it.
-        const line = activeConfig?.limited ? null : currentLines[0];
+        const line = currentLines[0];
         if (!line?.score) {
             fill.style.width = '50%';
             num.textContent = '–';
             num.className = 'cpp-eval-num cpp-eval-num-dark';
             bar.setAttribute('aria-label', 'Evaluation unavailable');
-            bar.title = activeConfig?.limited ? 'Hidden in Safe mode' : 'Waiting for analysis';
+            bar.title = 'Waiting for analysis';
             return;
         }
         // Engine scores are from the side to move; the bar is always White's view.
@@ -628,221 +534,6 @@
         num.className = 'cpp-eval-num ' + (percent >= 50 ? 'cpp-eval-num-dark' : 'cpp-eval-num-light');
         bar.setAttribute('aria-label', `Evaluation ${label} for White`);
         bar.title = `${label} (White's view) · White ${Math.round(percent)}%`;
-    }
-
-    const LINE_COLORS = ['#22c55e', '#f97316', '#ef4444']; // Green, Orange, Red
-
-    // ============= BRILLIANT CANDIDATES =============
-    // A candidate is a top engine line that gives up material (at least a minor
-    // piece) yet keeps nearly the best win chance, without a position that is
-    // already won. This is a heuristic, not Chess.com's exact classification.
-    let brilliantKey = '';
-
-    function findBrilliant() {
-        const best = currentLines[0];
-        if (!best?.score) return null;
-        const turn = currentAnalysisFEN.split(' ')[1] || 'w';
-        const chance = line => {
-            const white = whiteWinPercent(line.score, turn);
-            return turn === 'w' ? white : 100 - white;
-        };
-        const top = chance(best);
-        if (top >= 90 && best.score.type !== 'mate') return null;
-        let found = null;
-        for (const line of currentLines) {
-            if (!line?.score) continue;
-            const share = chance(line);
-            if (share < top - 3 || share < 40) continue;
-            const given = ChessSan.sacrifice(currentAnalysisFEN, line.moves);
-            const gave = given ? Math.max(Math.min(given.first, given.final), given.exposed) : 0;
-            if (gave < 2) continue;
-            if (!found || share > found.chance) found = { line, chance: share, given: gave };
-        }
-        return found;
-    }
-
-    function drawBrilliantArrow(move, board) {
-        const flipped = isBoardFlipped(board);
-        const from = squareCenter(move.slice(0, 2), flipped);
-        const to = squareCenter(move.slice(2, 4), flipped);
-        const container = document.createElement('div');
-        container.className = 'cpp-brilliant-arrow';
-        container.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:92;';
-        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        svg.setAttribute('viewBox', '0 0 480 480');
-        svg.setAttribute('preserveAspectRatio', 'none');
-        svg.setAttribute('width', '100%');
-        svg.setAttribute('height', '100%');
-        svg.style.cssText = 'position:absolute;top:0;left:0;';
-        svg.innerHTML = `<defs><marker id="cpp-arrow-brilliant" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#1baca6"/></marker></defs>` +
-            `<line x1="${from.x * 480}" y1="${from.y * 480}" x2="${to.x * 480}" y2="${to.y * 480}" stroke="#1baca6" stroke-width="7" stroke-opacity="0.9" marker-end="url(#cpp-arrow-brilliant)" stroke-linecap="round"/>`;
-        container.appendChild(svg);
-        const label = document.createElement('div');
-        label.textContent = '!!';
-        label.style.cssText = `position:absolute;left:${to.x * 100}%;top:${to.y * 100}%;transform:translate(-50%,-150%);background:#1baca6;color:white;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:bold;pointer-events:none;box-shadow:0 2px 4px rgba(0,0,0,0.3);`;
-        container.appendChild(label);
-        appendOverlay(board, container);
-    }
-
-    function updateBrilliant() {
-        const box = document.querySelector('.cpp-brilliant');
-        if (!box) return;
-        const board = getBoard();
-        const active = settings.showBrilliant && !activeConfig?.limited;
-        const waiting = isAnalyzing || !currentLines.length;
-        const found = active && !waiting ? findBrilliant() : null;
-        const key = [active, waiting, currentAnalysisFEN, board ? isBoardFlipped(board) : '', found?.line.move].join('|');
-        if (key === brilliantKey) return;
-        brilliantKey = key;
-        document.querySelectorAll('.cpp-brilliant-arrow').forEach(el => el.remove());
-        box.hidden = !active;
-        if (!active) return;
-        if (waiting) {
-            box.textContent = 'Looking for brilliant moves…';
-        } else if (!found) {
-            box.textContent = 'No brilliant candidate in this position.';
-        } else {
-            const moves = ChessSan.line(currentAnalysisFEN, found.line.moves, 6);
-            box.innerHTML = `<span class="cpp-brilliant-title">!! Brilliant candidate</span> <span class="cpp-brilliant-move">${moves[0] || formatMove(found.line.move)}</span>` +
-                `<div class="cpp-brilliant-detail">Gives up about ${found.given} pawn${found.given === 1 ? '' : 's'} of material · eval ${formatScore(found.line.score)}</div>` +
-                `<div class="cpp-brilliant-detail">${moves.join(' ')}</div>`;
-            if (board) drawBrilliantArrow(found.line.move, board);
-        }
-    }
-
-    function sanMove(move) {
-        return ChessSan.line(currentAnalysisFEN, [move], 1)[0] || formatMove(move);
-    }
-
-    function displayAnalysisLines() {
-        const container = document.querySelector('.cpp-analysis-lines');
-        if (!container) return;
-        updateEvalBar();
-        updateBrilliant();
-        if (!settings.showMoveHints) {
-            container.innerHTML = '<div class="cpp-no-analysis">Move hints are hidden. Turn them on in Settings.</div>';
-            return;
-        }
-
-        if (currentLines.length === 0 || (activeConfig?.limited && !selectedLine)) {
-            container.innerHTML = '<div class="cpp-no-analysis">Analyzing position...</div>';
-            return;
-        }
-
-        const bestLine = activeConfig?.limited ? selectedLine : currentLines[0];
-        const evalMsg = getEvaluationMessage(bestLine?.score);
-
-        let html = `
-            <div class="cpp-eval-message cpp-eval-${evalMsg.class}">
-                <span class="cpp-eval-icon">${evalMsg.icon}</span>
-                <span class="cpp-eval-text">${evalMsg.text}</span>
-            </div>
-        `;
-
-        html += '<div class="cpp-best-move-display">';
-        if (bestLine) {
-            const scoreStr = formatScore(bestLine.score);
-            html += `<span class="cpp-best-label">${activeConfig?.limited ? 'Suggested move:' : 'Best move:'}</span> <span class="cpp-best-move">${sanMove(bestLine.move)}</span> <span class="cpp-best-eval">${bestLine.score ? `(${scoreStr})` : ''}</span>`;
-        }
-        html += '</div>';
-
-        // Safe mode shows only its chosen move, never the engine's own lines.
-        if (!activeConfig?.limited) {
-            const rows = currentLines.slice(0, 3).map((line, index) => {
-                const moves = line ? ChessSan.line(currentAnalysisFEN, line.moves, 8) : [];
-                if (!moves.length) return '';
-                return `<div class="cpp-pv-line"><span class="cpp-pv-score" style="color:${LINE_COLORS[index]}">${formatScore(line.score)}</span><span class="cpp-pv-moves">${moves.join(' ')}</span></div>`;
-            }).join('');
-            if (rows) html += `<div class="cpp-pv-lines">${rows}</div>`;
-        }
-
-        container.innerHTML = html;
-    }
-
-    function highlightAnalysisMoves(lines) {
-        document.querySelectorAll('.cpp-best-move-arrow').forEach(el => el.remove());
-        if (!lines || lines.length === 0 || !settings.showMoveHints) return;
-
-        const board = getBoard();
-        if (!board) return;
-
-        const flipped = isBoardFlipped(board);
-        // A fixed viewBox keeps arrows and labels aligned when the site resizes.
-        function getSquareCoords(square) {
-            const { x, y } = squareCenter(square, flipped);
-            return { x: x * 480, y: y * 480 };
-        }
-
-        const arrowContainer = document.createElement('div');
-        arrowContainer.className = 'cpp-best-move-arrow';
-        arrowContainer.dataset.flipped = String(flipped);
-        arrowContainer.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:90;';
-
-        const colors = LINE_COLORS;
-        let svgContent = `<defs>`;
-
-        // Create markers for each color
-        colors.forEach((color, i) => {
-            svgContent += `
-                <marker id="cpp-arrow-${i}" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
-                    <polygon points="0 0, 10 3.5, 0 7" fill="${color}" />
-                </marker>`;
-        });
-        svgContent += `</defs>`;
-
-        // Draw arrows (reverse order so best is on top)
-        for (let i = Math.min(lines.length, 3) - 1; i >= 0; i--) {
-            const line = lines[i];
-            if (!line || !line.move) continue;
-
-            const from = line.move.substring(0, 2);
-            const to = line.move.substring(2, 4);
-            const fromCoords = getSquareCoords(from);
-            const toCoords = getSquareCoords(to);
-            const color = colors[i] || colors[0];
-            const scoreStr = formatScore(line.score);
-
-            svgContent += `
-                <line x1="${fromCoords.x}" y1="${fromCoords.y}" x2="${toCoords.x}" y2="${toCoords.y}" 
-                    stroke="${color}" stroke-width="${6 - i}" stroke-opacity="0.9" 
-                    marker-end="url(#cpp-arrow-${i})" stroke-linecap="round"/>
-                <circle cx="${fromCoords.x}" cy="${fromCoords.y}" r="${6 - i}" fill="${color}" fill-opacity="0.6"/>
-            `;
-
-            // Add score label HTML element (outside SVG for easier styling/layering)
-            const label = document.createElement('div');
-            label.className = 'cpp-score-label';
-            label.textContent = scoreStr;
-            label.style.cssText = `
-                position: absolute;
-                left: ${toCoords.x / 4.8}%;
-                top: ${toCoords.y / 4.8}%;
-                transform: translate(-50%, -150%);
-                background: ${color};
-                color: white;
-                padding: 2px 6px;
-                border-radius: 4px;
-                font-size: 10px;
-                font-weight: bold;
-                pointer-events: none;
-                z-index: 100;
-                box-shadow: 0 2px 4px rgba(0,0,0,0.3);
-            `;
-            arrowContainer.appendChild(label);
-        }
-
-        const svgEl = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-        svgEl.setAttribute('viewBox', '0 0 480 480');
-        svgEl.setAttribute('preserveAspectRatio', 'none');
-        svgEl.setAttribute('width', '100%');
-        svgEl.setAttribute('height', '100%');
-        svgEl.style.position = 'absolute';
-        svgEl.style.top = '0';
-        svgEl.style.left = '0';
-        svgEl.innerHTML = svgContent;
-
-        arrowContainer.insertBefore(svgEl, arrowContainer.firstChild);
-        appendOverlay(board, arrowContainer);
     }
 
     // ============= CREATE PANEL =============
@@ -875,10 +566,6 @@
                 <!-- Engine Analysis Section -->
                 <div class="cpp-analysis-section">
                     <div class="cpp-analysis-header"><span class="cpp-engine-status" role="status">Starting engine…</span><span class="cpp-analysis-depth"></span></div>
-                    <div class="cpp-analysis-lines">
-                        <div class="cpp-no-analysis">Starting engine...</div>
-                    </div>
-                    <div class="cpp-brilliant" hidden></div>
                     <button class="cpp-retry" type="button" hidden>Retry engine</button>
                 </div>
 
@@ -889,10 +576,6 @@
                     <div class="cpp-legend-title">Guide</div>
                     <div class="cpp-legend-items">
                         <div class="cpp-legend-item">
-                            <span class="cpp-legend-icon cpp-legend-arrow"></span>
-                            <span>Green arrow = Suggested move</span>
-                        </div>
-                        <div class="cpp-legend-item">
                             <span class="cpp-legend-icon cpp-legend-hanging"></span>
                             <span>Red = Piece under attack (undefended)</span>
                         </div>
@@ -902,8 +585,6 @@
                         </div>
                     </div>
                 </div>
-
-                
 
             </div>
         `;
@@ -1016,19 +697,12 @@
     }
 
     // ============= UPDATE PANEL =============
-    let hintsShown = true;
-
     function applyDisplaySettings() {
         const panel = document.getElementById('chess-position-panel');
         if (!panel) return;
         panel.querySelector('.cpp-eval-bar').hidden = !settings.showEvalBar;
         panel.querySelector('.cpp-accuracy').hidden = !settings.showEvalBar;
         updateAccuracyDisplay();
-        if (hintsShown !== settings.showMoveHints) {
-            hintsShown = settings.showMoveHints;
-            highlightAnalysisMoves(activeConfig?.limited ? (selectedLine ? [selectedLine] : []) : currentLines);
-            displayAnalysisLines();
-        }
     }
 
     function updatePanel() {
@@ -1036,18 +710,8 @@
         if (!panel) return;
         applyDisplaySettings();
 
-        const board = getBoard();
-        const attackAnalysis = analyzeAttacksDefenses(getBoardPosition(board));
+        const attackAnalysis = analyzeAttacksDefenses(getBoardPosition(getBoard()));
         highlightHangingPieces(settings.showThreats ? attackAnalysis : {});
-        updateBrilliant();
-        if (board && currentLines.length && lastFEN && settings.showMoveHints) {
-            // Board flips can leave the FEN unchanged.
-            const arrow = platform.getOverlayHost(board).querySelector('.cpp-best-move-arrow');
-            if (!arrow || arrow.dataset.flipped !== String(isBoardFlipped(board))) {
-                highlightAnalysisMoves(activeConfig?.limited ? (selectedLine ? [selectedLine] : []) : currentLines);
-                displayAnalysisLines();
-            }
-        }
     }
 
     // ============= MESSAGE HANDLING =============
@@ -1062,8 +726,7 @@
         cancelAnalysis();
         pauseAccuracy();
         document.getElementById('chess-position-panel')?.remove();
-        document.querySelectorAll('.cpp-best-move-arrow, .cpp-hanging-overlay, .cpp-brilliant-arrow').forEach(element => element.remove());
-        brilliantKey = '';
+        document.querySelectorAll('.cpp-hanging-overlay').forEach(element => element.remove());
     }
 
     function togglePanel() {
@@ -1098,7 +761,7 @@
     });
 
     // ============= KEYBOARD SHORTCUTS =============
-    // Alt+Q: show/hide panel, Alt+H: move hints, Alt+W: White, Alt+B: Black, Alt+A: auto side.
+    // Alt+Q: show/hide panel, Alt+W: White, Alt+B: Black, Alt+A: auto side.
     const SIDE_SHORTCUTS = { KeyW: 'w', KeyB: 'b', KeyA: 'auto' };
     document.addEventListener('keydown', (e) => {
         if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat) return;
@@ -1106,9 +769,6 @@
             e.preventDefault();
             if (document.getElementById('chess-position-panel')) togglePanel();
             else if (getBoard()) createPanel();
-        } else if (e.code === 'KeyH') {
-            e.preventDefault();
-            settingsStore.update(value => ({ ...value, showMoveHints: !value.showMoveHints })).catch(() => {});
         } else if (SIDE_SHORTCUTS[e.code]) {
             e.preventDefault();
             const side = SIDE_SHORTCUTS[e.code];
@@ -1131,28 +791,20 @@
     function resetAnalysisState() {
         cancelAnalysis();
         currentLines = [];
-        selectedLine = null;
         lastFEN = '';
         currentAnalysisFEN = '';
         oldDepth = 0;
         isAnalyzing = false;
 
-        // Clear arrows
-        document.querySelectorAll('.cpp-best-move-arrow').forEach(el => el.remove());
         document.querySelectorAll('.cpp-hanging-overlay').forEach(el => el.remove());
-        document.querySelectorAll('.cpp-brilliant-arrow').forEach(el => el.remove());
-        brilliantKey = '';
-        const container = document.querySelector('.cpp-analysis-lines');
-        if (container) {
-            container.innerHTML = '<div class="cpp-no-analysis">Preparing analysis…</div>';
-        }
+        updateEvalBar();
+        updateEngineStatus('Preparing analysis…');
     }
 
     settingsStore.subscribe((next, previous) => {
         settings = next;
         applyDisplaySettings();
-        const controls = ['safeMode', 'rating', 'progressive', 'targetRating', 'progressEvery', 'analysisDepth', 'sideToMove', 'showBrilliant'];
-        if (controls.some(name => next[name] !== previous[name]) || next.completed < previous.completed) {
+        if (['analysisDepth', 'sideToMove'].some(name => next[name] !== previous[name])) {
             resetAnalysisState();
             engineFailed = false;
             const retry = document.querySelector('.cpp-retry');
@@ -1175,9 +827,7 @@
         }
         checkAndShowPanel();
     }, 1500);
-    // Move hints must be turned on manually after every page load.
     settingsStore.ready
-        .then(() => settingsStore.get().showMoveHints ? settingsStore.update({ showMoveHints: false }) : null)
         .then(checkAndShowPanel)
         .catch(() => {});
     window.addEventListener('pagehide', () => { clearInterval(navigationInterval); closePanel(); }, { once: true });
