@@ -13,11 +13,12 @@
         { rating: 2200, name: 'Master', skill: 18, depth: 16 }
     ].map(Object.freeze));
     const KEY = 'chessAnalyzerSettings';
+    const DEFAULT_KEY = 'chessAnalyzerDefaults';
     const DEFAULTS = Object.freeze({
         safeMode: false, rating: 1200, progressive: false,
         targetRating: 1800, progressEvery: 10, completed: 0,
         recentPositions: [], analysisDepth: 12, sideToMove: 'auto',
-        showEvalBar: true, showMoveHints: false, showThreats: true, showBrilliant: false,
+        showEvalBar: true, showMoveHints: false, showThreats: true, showBrilliant: false, showMateHint: false, showMateThreat: false,
         hintEngine: 'stockfish', maiaRating: 1500
     });
     const bounded = (value, fallback, min, max) =>
@@ -42,6 +43,8 @@
             showMoveHints: input.showMoveHints === true,
             showThreats: input.showThreats !== false,
             showBrilliant: input.showBrilliant === true,
+            showMateHint: input.showMateHint === true,
+            showMateThreat: input.showMateThreat === true,
             hintEngine: input.hintEngine === 'maia' ? 'maia' : 'stockfish',
             maiaRating: bounded(Math.round(Number(input.maiaRating) / 100) * 100, 1500, 1100, 1900)
         };
@@ -103,10 +106,24 @@
         storage.onChanged.addListener((changes, area) => {
             if (area === 'local' && changes[KEY]) apply(changes[KEY].newValue);
         });
-        return {
+        const store = {
             ready,
             get: () => state,
             subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+            // Remembers the current choices (not the training progress) as the startup defaults.
+            async saveDefault() {
+                await ready;
+                const { completed, recentPositions, ...saved } = state;
+                await storage.local.set({ [DEFAULT_KEY]: saved });
+            },
+            // Restores the saved defaults, keeping training progress. Returns false when none were saved.
+            async applyDefault() {
+                await ready;
+                const saved = (await storage.local.get(DEFAULT_KEY))[DEFAULT_KEY];
+                if (!saved || typeof saved !== 'object') return false;
+                await store.update(value => ({ ...value, ...saved, completed: value.completed, recentPositions: value.recentPositions }));
+                return true;
+            },
             update(change) {
                 const write = queue.catch(() => {}).then(async () => {
                     await ready;
@@ -119,6 +136,7 @@
                 return write;
             }
         };
+        return store;
     }
 
     const api = { LEVELS, KEY, DEFAULTS, normalize, currentRating, engineConfig, recordPosition, editSetting, createStore };

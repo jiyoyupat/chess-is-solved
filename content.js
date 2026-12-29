@@ -70,6 +70,9 @@
     const accuracyEngine = new AnalyzerEngine(createEngineWorker);
     // A third one scores the moves Maia suggests, so they can be marked as mistakes.
     const markEngine = new AnalyzerEngine(createEngineWorker);
+    // A fourth one checks whether the opponent threatens checkmate if the player passes.
+    const threatEngine = new AnalyzerEngine(createEngineWorker);
+    let mateThreat = null;
     const START_PLACEMENT = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR';
     const accuracyScores = { w: [], b: [] };
     const accuracyJobs = [];
@@ -257,6 +260,7 @@
         analysisGeneration++;
         engine.cancel();
         markEngine.cancel();
+        threatEngine.cancel();
         isAnalyzing = false;
     }
 
@@ -389,15 +393,19 @@
         return loss >= 30 ? '??' : loss >= 20 ? '?' : loss >= 10 ? '?!' : '';
     }
 
-    // Maia's probability under which a good move counts as hard (!!) or not easy (!) for a human to find.
-    const HARD_TO_FIND = 0.1;
-    const NOT_EASY_TO_FIND = 0.3;
+    // Maia's probability under which a move counts as hard (!!) or not easy (!) for a human to find.
+    const HARD_TO_FIND = 0.05;
+    const NOT_EASY_TO_FIND = 0.15;
+    // Win chance the next best move must give up for Stockfish's best move to count as the only good one.
+    const ONLY_MOVE_GAP = 15;
 
-    // A good move (within 10% win chance of Stockfish's best) that Maia seldom plays: ! not easy, !! hard to find.
-    function maiaFind(score, prob) {
+    // Marks only Stockfish's best move, and only when every other move is clearly worse (an only move)
+    // that Maia seldom plays: ! not easy, !! hard to find.
+    function maiaFind(move, score, prob) {
         const best = currentLines[0];
-        if (settings.safeMode || !score || prob === undefined || !best?.score || !(best.depth >= 8)) return '';
-        if (moverChance(best.score) - moverChance(score) >= 10) return '';
+        const second = currentLines[1];
+        if (settings.safeMode || !score || prob === undefined || !best?.score || !(best.depth >= 8) || move !== best.move) return '';
+        if (!second?.score || moverChance(best.score) - moverChance(second.score) < ONLY_MOVE_GAP) return '';
         return prob < HARD_TO_FIND ? '!!' : prob < NOT_EASY_TO_FIND ? '!' : '';
     }
 
@@ -420,7 +428,7 @@
             parts.push(`Tread carefully, this position is treacherous! It is easy to go astray with tempting blunders like ${sanMove(blunders[0].move)}.`);
         }
         const bestName = sanMove(best.move);
-        const difficulty = bestProb === undefined ? '' : bestProb < HARD_TO_FIND ? `, and it is hard for human players to find (${percent(bestProb)} at this rating)`
+        const difficulty = !only || bestProb === undefined ? '' : bestProb < HARD_TO_FIND ? `, and it is hard for human players to find (${percent(bestProb)} at this rating)`
             : bestProb < NOT_EASY_TO_FIND ? `, and it is not easy to find (${percent(bestProb)} at this rating)` : '';
         if (only) parts.push(`Only ${bestName} gives ${result}${difficulty}.`);
         else if (best.move === maiaLines[0].move) parts.push(`The most likely move ${bestName} is also the best move.`);
@@ -438,7 +446,7 @@
         if (scored) order.sort((a, b) => scoreKey(maiaScores[maiaLines[b].move]) - scoreKey(maiaScores[maiaLines[a].move]));
         const hints = maiaLines.map((line, index) => {
             const score = showEval ? maiaScores[line.move] : null;
-            const mark = maiaMark(score) || maiaFind(score, line.prob);
+            const mark = maiaMark(score) || maiaFind(line.move, score, line.prob);
             return {
                 ...line, score, mark, colorIndex: order.indexOf(index),
                 label: `${percent(line.prob)}${score ? ` (${formatScore(score)})` : ''}${mark ? ` ${mark}` : ''}`
@@ -447,7 +455,7 @@
         const best = showEval && !isAnalyzing ? currentLines[0] : null;
         const prob = best ? maiaProbs[best.move] : undefined;
         if (best?.score && prob !== undefined && !maiaLines.some(line => line.move === best.move)) {
-            const mark = maiaFind(best.score, prob);
+            const mark = maiaFind(best.move, best.score, prob);
             hints.push({
                 move: best.move, moves: [best.move], prob, score: best.score, mark, colorIndex: 3,
                 label: `${percent(prob)} (${formatScore(best.score)})${mark ? ` ${mark}` : ''}`
@@ -505,7 +513,9 @@
             currentLines = [];
             selectedLine = null;
             clearMaia();
+            mateThreat = null;
             highlightAnalysisMoves([]);
+            updateMateHint();
             const needsTurn = !turn && Object.keys(positions).length > 0;
             updateEngineStatus(needsTurn ? 'Choose the side to move' : 'Waiting for a valid board');
             const container = document.querySelector('.cpp-analysis-lines');
@@ -530,6 +540,7 @@
         updateDepthDisplay(0);
         updateEngineStatus(engine.ready ? 'Thinking…' : 'Loading engine…');
         analyzeMaia(fen, generation);
+        checkMateThreat(fen, positions, generation);
         displayAnalysisLines();
         try {
             const move = await engine.analyze(fen, activeConfig, info => {
@@ -540,6 +551,7 @@
             if (!move) {
                 currentLines = [];
                 highlightAnalysisMoves([]);
+                updateMateHint();
                 document.querySelector('.cpp-analysis-lines').textContent = 'No legal moves — checkmate or stalemate.';
                 updateEngineStatus('Game over');
                 return;
@@ -902,6 +914,120 @@
         }
     }
 
+    // Warns when the opponent would have a forced checkmate if the player passed (a null move), found with
+    // Stockfish on the same position with the turn flipped. Skipped while the player is in check, where that
+    // position is illegal, and in Safe mode.
+    async function checkMateThreat(fen, positions, generation) {
+        mateThreat = null;
+        const opponent = fen.split(' ')[1] === 'w' ? 'b' : 'w';
+        if (!settings.showMateThreat || settings.safeMode || !positionIsValid(positions, opponent)) return;
+        const fields = fen.split(' ');
+        fields[1] = opponent;
+        fields[3] = '-';
+        const flipped = fields.join(' ');
+        let depthSeen = 0;
+        try {
+            await threatEngine.analyze(flipped, { skill: 20, depth: Math.min(settings.analysisDepth, 12), multiPV: 1, moveTime: 2500 }, info => {
+                if (generation !== analysisGeneration || /bound/.test(info)) return;
+                const depth = Number(/ depth (\d+)/.exec(info)?.[1]);
+                const score = /score (cp|mate) (-?\d+)/.exec(info);
+                const moves = / pv (.+)/.exec(info)?.[1].trim().split(/\s+/);
+                if (!score || !moves || !(depth >= depthSeen) || !moves.every(move => /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(move))) return;
+                depthSeen = depth;
+                mateThreat = score[1] === 'mate' && Number(score[2]) > 0
+                    ? { base: fen, flipped, count: Number(score[2]), moves } : null;
+                updateThreatHint();
+            });
+        } catch (error) {
+            // The warning is optional: a cancelled or failed check just leaves it out.
+        }
+    }
+
+    function updateThreatHint() {
+        const box = document.querySelector('.cpp-threat');
+        if (!box) return;
+        const found = settings.showMateThreat && !activeConfig?.limited && mateThreat && mateThreat.base === currentAnalysisFEN ? mateThreat : null;
+        if (!found) {
+            box.hidden = true;
+            box.textContent = '';
+            return;
+        }
+        const moves = ChessSan.line(found.flipped, found.moves, Math.min(2 * found.count - 1, 12));
+        const html = `<span class="cpp-threat-title">Checkmate threat</span> <span class="cpp-threat-move">Opponent threatens mate in ${found.count}</span>` +
+            `<div class="cpp-threat-detail">${moves.join(' ')}</div>`;
+        if (box.innerHTML !== html) box.innerHTML = html;
+        box.hidden = false;
+    }
+
+    // Shows when the side to move (the player's side) has a forced checkmate. Hidden in Safe mode,
+    // since a full-strength mate line would reveal more than the chosen level.
+    // With Move hints off, up to 3 mating moves are still drawn as yellow arrows.
+    let mateArrowKey = '';
+    const MAX_MATE_ARROWS = 3;
+    // Yellow fading to amber: shortest mate first.
+    const MATE_COLORS = ['#facc15', '#f59e0b', '#d97706'];
+
+    function drawMateArrows(mates, board) {
+        const flipped = isBoardFlipped(board);
+        const container = document.createElement('div');
+        container.className = 'cpp-mate-arrow';
+        container.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:91;';
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('viewBox', '0 0 480 480');
+        svg.setAttribute('preserveAspectRatio', 'none');
+        svg.setAttribute('width', '100%');
+        svg.setAttribute('height', '100%');
+        svg.style.cssText = 'position:absolute;top:0;left:0;';
+        let content = `<defs>${MATE_COLORS.map((color, i) => `<marker id="cpp-arrow-mate-${i}" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="${color}"/></marker>`).join('')}</defs>`;
+        // Drawn in reverse so the shortest mate ends up on top.
+        for (let i = mates.length - 1; i >= 0; i--) {
+            const { move, score } = mates[i];
+            const from = squareCenter(move.slice(0, 2), flipped);
+            const to = squareCenter(move.slice(2, 4), flipped);
+            const color = MATE_COLORS[i] || MATE_COLORS[MATE_COLORS.length - 1];
+            content += `<line x1="${from.x * 480}" y1="${from.y * 480}" x2="${to.x * 480}" y2="${to.y * 480}" stroke="${color}" stroke-width="${7 - i}" stroke-opacity="0.9" marker-end="url(#cpp-arrow-mate-${i})" stroke-linecap="round"/>`;
+            const label = document.createElement('div');
+            label.textContent = `#${score.value}`;
+            label.style.cssText = `position:absolute;left:${to.x * 100}%;top:${to.y * 100}%;transform:translate(-50%,-150%);background:${color};color:#1a1a1a;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:bold;pointer-events:none;box-shadow:0 2px 4px rgba(0,0,0,0.3);`;
+            container.appendChild(label);
+        }
+        svg.innerHTML = content;
+        container.prepend(svg);
+        appendOverlay(board, container);
+    }
+
+    function updateMateHint() {
+        updateThreatHint();
+        const box = document.querySelector('.cpp-mate');
+        if (!box) return;
+        const best = currentLines[0];
+        const found = settings.showMateHint && !activeConfig?.limited && currentAnalysisFEN &&
+            best?.score?.type === 'mate' && best.score.value > 0 ? best : null;
+        const mates = found
+            ? currentLines.filter(line => line?.score?.type === 'mate' && line.score.value > 0)
+                .sort((a, b) => a.score.value - b.score.value).slice(0, MAX_MATE_ARROWS)
+            : [];
+        const board = getBoard();
+        const arrowKey = found && board && !settings.showMoveHints
+            ? [currentAnalysisFEN, isBoardFlipped(board), ...mates.map(line => `${line.move}:${line.score.value}`)].join('|') : '';
+        if (arrowKey !== mateArrowKey) {
+            mateArrowKey = arrowKey;
+            document.querySelectorAll('.cpp-mate-arrow').forEach(el => el.remove());
+            if (arrowKey) drawMateArrows(mates, board);
+        }
+        if (!found) {
+            box.hidden = true;
+            box.textContent = '';
+            return;
+        }
+        const count = found.score.value;
+        const moves = ChessSan.line(currentAnalysisFEN, found.moves, Math.min(2 * count - 1, 12));
+        const html = `<span class="cpp-mate-title">Checkmate available</span> <span class="cpp-mate-move">Mate in ${count}</span>` +
+            `<div class="cpp-mate-detail">${moves.join(' ')}</div>`;
+        if (box.innerHTML !== html) box.innerHTML = html;
+        box.hidden = false;
+    }
+
     function sanMove(move) {
         return ChessSan.line(currentAnalysisFEN, [move], 1)[0] || formatMove(move);
     }
@@ -928,6 +1054,7 @@
         if (!container) return;
         updateEvalBar();
         updateBrilliant();
+        updateMateHint();
         if (!settings.showMoveHints) {
             container.innerHTML = '<div class="cpp-no-analysis">Move hints are hidden. Turn them on in Settings.</div>';
             return;
@@ -1081,6 +1208,8 @@
                     <button class="cpp-btn cpp-close" title="Close">×</button>
                 </div>
             </div>
+            <div class="cpp-threat" hidden></div>
+            <div class="cpp-mate" hidden></div>
             <div class="cpp-accuracy" role="group" aria-label="Accuracy">
                 <span class="cpp-acc cpp-acc-w"><i class="cpp-acc-dot cpp-acc-dot-w"></i>White <b class="cpp-acc-val">–</b></span>
                 <span class="cpp-acc cpp-acc-b"><i class="cpp-acc-dot cpp-acc-dot-b"></i>Black <b class="cpp-acc-val">–</b></span>
@@ -1239,6 +1368,7 @@
         panel.querySelector('.cpp-eval-bar').hidden = !settings.showEvalBar;
         panel.querySelector('.cpp-accuracy').hidden = !settings.showEvalBar;
         updateAccuracyDisplay();
+        updateMateHint();
         if (hintsShown !== settings.showMoveHints) {
             hintsShown = settings.showMoveHints;
             highlightAnalysisMoves(hintLines());
@@ -1277,8 +1407,9 @@
         cancelAnalysis();
         pauseAccuracy();
         document.getElementById('chess-position-panel')?.remove();
-        document.querySelectorAll('.cpp-best-move-arrow, .cpp-hanging-overlay, .cpp-brilliant-arrow').forEach(element => element.remove());
+        document.querySelectorAll('.cpp-best-move-arrow, .cpp-hanging-overlay, .cpp-brilliant-arrow, .cpp-mate-arrow').forEach(element => element.remove());
         brilliantKey = '';
+        mateArrowKey = '';
     }
 
     function togglePanel() {
@@ -1348,6 +1479,7 @@
         currentLines = [];
         selectedLine = null;
         clearMaia();
+        mateThreat = null;
         lastFEN = '';
         currentAnalysisFEN = '';
         oldDepth = 0;
@@ -1358,6 +1490,9 @@
         document.querySelectorAll('.cpp-hanging-overlay').forEach(el => el.remove());
         document.querySelectorAll('.cpp-brilliant-arrow').forEach(el => el.remove());
         brilliantKey = '';
+        document.querySelectorAll('.cpp-mate-arrow').forEach(el => el.remove());
+        mateArrowKey = '';
+        updateMateHint();
         const container = document.querySelector('.cpp-analysis-lines');
         if (container) {
             container.innerHTML = '<div class="cpp-no-analysis">Preparing analysis…</div>';
@@ -1367,7 +1502,7 @@
     settingsStore.subscribe((next, previous) => {
         settings = next;
         applyDisplaySettings();
-        const controls = ['safeMode', 'rating', 'progressive', 'targetRating', 'progressEvery', 'analysisDepth', 'sideToMove', 'showBrilliant', 'hintEngine', 'maiaRating'];
+        const controls = ['safeMode', 'rating', 'progressive', 'targetRating', 'progressEvery', 'analysisDepth', 'sideToMove', 'showBrilliant', 'showMateThreat', 'hintEngine', 'maiaRating'];
         if (controls.some(name => next[name] !== previous[name]) || next.completed < previous.completed) {
             resetAnalysisState();
             engineFailed = false;
@@ -1391,9 +1526,10 @@
         }
         checkAndShowPanel();
     }, 1500);
-    // Move hints must be turned on manually after every page load.
+    // Without a saved default, move hints must be turned on manually after every page load.
     settingsStore.ready
-        .then(() => settingsStore.get().showMoveHints ? settingsStore.update({ showMoveHints: false }) : null)
+        .then(() => settingsStore.applyDefault())
+        .then(applied => !applied && settingsStore.get().showMoveHints ? settingsStore.update({ showMoveHints: false }) : null)
         .then(checkAndShowPanel)
         .catch(() => {});
     window.addEventListener('pagehide', () => { clearInterval(navigationInterval); closePanel(); }, { once: true });

@@ -15,6 +15,8 @@
                         <label class="ca-toggle" for="${prefix}-hints"><span>Move hints <small>Arrows and suggested move</small></span><input id="${prefix}-hints" name="showMoveHints" type="checkbox"></label>
                         <label class="ca-toggle" for="${prefix}-threats"><span>Threatened pieces <small>Markers on attacked pieces</small></span><input id="${prefix}-threats" name="showThreats" type="checkbox"></label>
                         <label class="ca-toggle" for="${prefix}-brilliant"><span>Brilliant finder <small>Sacrificial candidates, full strength only</small></span><input id="${prefix}-brilliant" name="showBrilliant" type="checkbox"></label>
+                        <label class="ca-toggle" for="${prefix}-mate"><span>Show hint when check mate is available <small>Mate for your side, full strength only</small></span><input id="${prefix}-mate" name="showMateHint" type="checkbox"></label>
+                        <label class="ca-toggle" for="${prefix}-threat"><span>Show warning when opponent threatens checkmate <small>Mate against your side, full strength only</small></span><input id="${prefix}-threat" name="showMateThreat" type="checkbox"></label>
                     </fieldset>
                     <label for="${prefix}-hinteng">Hints from</label><select id="${prefix}-hinteng" name="hintEngine"><option value="stockfish">Stockfish · best moves</option><option value="maia">Maia · human-like moves</option></select>
                     <div class="ca-maia">
@@ -39,13 +41,15 @@
                     </fieldset>
                     <div class="ca-full-strength"><label for="${prefix}-depth">Analysis depth</label><select id="${prefix}-depth" name="analysisDepth">${Array.from({length: 15}, (_, index) => index + 6).map(depth => `<option value="${depth}">${depth}${depth === 12 ? ' · Default' : ''}</option>`).join('')}</select><p class="ca-help">Searches are limited to 5 seconds.</p></div>
                     <p class="ca-save-status" role="status" aria-live="polite"></p>
+                    <button type="button" class="ca-save-default">Save this as default</button>
+                    <p class="ca-help">Restores these settings, including Move hints, every time a chess page opens.</p>
                 </div>
             </details>`;
         const fields = container.querySelector('.ca-strength-fields');
         const status = container.querySelector('.ca-save-status');
         let pendingSaves = 0;
         function render(settings) {
-            for (const name of ['safeMode', 'rating', 'progressive', 'targetRating', 'progressEvery', 'analysisDepth', 'sideToMove', 'showEvalBar', 'showMoveHints', 'showThreats', 'showBrilliant', 'hintEngine', 'maiaRating']) {
+            for (const name of ['safeMode', 'rating', 'progressive', 'targetRating', 'progressEvery', 'analysisDepth', 'sideToMove', 'showEvalBar', 'showMoveHints', 'showThreats', 'showBrilliant', 'showMateHint', 'showMateThreat', 'hintEngine', 'maiaRating']) {
                 const control = container.querySelector(`[name="${name}"]`);
                 if (control.type === 'checkbox') control.checked = settings[name];
                 else control.value = String(settings[name]);
@@ -86,6 +90,14 @@
             save(settings => ChessAnalyzerSettings.editSetting(settings, control.name, value));
         });
         container.querySelector('.ca-reset').addEventListener('click', () => save({ completed: 0 }));
+        container.querySelector('.ca-save-default').addEventListener('click', async () => {
+            try {
+                await store.saveDefault();
+                status.textContent = 'Saved as default';
+            } catch (error) {
+                status.textContent = 'Could not save the default. Reload the extension and try again.';
+            }
+        });
         const unsubscribe = store.subscribe(render);
         render(store.get());
         store.ready.then(() => render(store.get())).catch(() => {

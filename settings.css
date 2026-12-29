@@ -15,8 +15,9 @@
 .ca-settings legend { font-size: 12px; font-weight: 600; padding: 0; }
 .ca-settings .ca-progress-toggle { margin-top: 18px; }
 .ca-settings .ca-progress-status { color: #b5e3c3; margin: 12px 0 8px; font-variant-numeric: tabular-nums; }
-.ca-settings .ca-reset { padding: 7px 10px; background: #333333; color: #fff; border: 1px solid #626262; border-radius: 4px; cursor: pointer; font: inherit; }
-.ca-settings .ca-reset:hover:enabled { background: #444444; }
+.ca-settings .ca-reset, .ca-settings .ca-save-default { padding: 7px 10px; background: #333333; color: #fff; border: 1px solid #626262; border-radius: 4px; cursor: pointer; font: inherit; }
+.ca-settings .ca-save-default { width: 100%; margin-top: 10px; }
+.ca-settings .ca-reset:hover:enabled, .ca-settings .ca-save-default:hover { background: #444444; }
 .ca-settings .ca-reset:disabled { color: #aaa; cursor: default; border-color: #444444; }
 .ca-settings .ca-save-status { color: #b8b8b8; font-size: 11px; margin: 10px 0 0; min-height: 17px; }
 .ca-settings :is(input, select, button, summary):focus-visible { outline: 2px solid #86efac; outline-offset: 3px; }
