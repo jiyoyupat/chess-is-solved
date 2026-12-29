@@ -1208,6 +1208,11 @@
                     <button class="cpp-btn cpp-close" title="Close">×</button>
                 </div>
             </div>
+            <form class="cpp-unlock" hidden>
+                <input class="cpp-unlock-input" type="password" placeholder="Password" autocomplete="off" aria-label="Password">
+                <button class="cpp-unlock-btn" type="submit">Unlock</button>
+                <span class="cpp-unlock-msg" role="status"></span>
+            </form>
             <div class="cpp-threat" hidden></div>
             <div class="cpp-mate" hidden></div>
             <div class="cpp-accuracy" role="group" aria-label="Accuracy">
@@ -1232,7 +1237,7 @@
                 <div class="cpp-legend-section">
                     <div class="cpp-legend-title">Guide</div>
                     <div class="cpp-legend-items">
-                        <div class="cpp-legend-item">
+                        <div class="cpp-legend-item cpp-full-only">
                             <span class="cpp-legend-icon cpp-legend-arrow"></span>
                             <span>Green arrow = Suggested move</span>
                         </div>
@@ -1259,6 +1264,7 @@
 
         makeDraggable(panel);
         unmountSettings = mountAnalyzerSettings(panel.querySelector('.cpp-settings-mount'), settingsStore);
+        setupUnlock(panel);
 
         // Event listeners
         panel.querySelector('.cpp-close').addEventListener('click', closePanel);
@@ -1290,6 +1296,61 @@
         updatePanel();
 
         return panel;
+    }
+
+    // ============= UNLOCK =============
+    // Without the password only the evaluation bar, accuracy and threatened
+    // pieces are available. Clicking the crown opens the password form.
+    function setupUnlock(panel) {
+        const form = panel.querySelector('.cpp-unlock');
+        const input = form.querySelector('.cpp-unlock-input');
+        const button = form.querySelector('.cpp-unlock-btn');
+        const message = form.querySelector('.cpp-unlock-msg');
+        const logo = panel.querySelector('.cpp-logo');
+        logo.classList.add('cpp-logo-btn');
+        // The crown is a button, not a drag handle.
+        logo.addEventListener('mousedown', event => event.stopPropagation());
+        logo.addEventListener('click', () => {
+            form.hidden = !form.hidden;
+            render();
+            if (!form.hidden) input.focus();
+        });
+        // Site shortcuts must not react to typing in the password box.
+        for (const type of ['keydown', 'keyup', 'keypress']) input.addEventListener(type, event => event.stopPropagation());
+
+        function render() {
+            const unlocked = settingsStore.get().unlocked;
+            input.hidden = unlocked;
+            button.textContent = unlocked ? 'Lock' : 'Unlock';
+            message.textContent = unlocked ? 'Full features unlocked' : '';
+        }
+        render();
+        settingsStore.ready.then(render).catch(() => {});
+        const unsubscribe = settingsStore.subscribe(render);
+        panelController.signal.addEventListener('abort', unsubscribe);
+
+        form.addEventListener('submit', async event => {
+            event.preventDefault();
+            try {
+                if (settingsStore.get().unlocked) {
+                    await settingsStore.update({ unlocked: false });
+                    form.hidden = true;
+                    return;
+                }
+                if (!await ChessAnalyzerSettings.checkPassword(input.value)) {
+                    message.textContent = 'Wrong password';
+                    input.select();
+                    return;
+                }
+                input.value = '';
+                await settingsStore.update({ unlocked: true });
+                // Bring back the choices saved with "Save this as default".
+                await settingsStore.applyDefault();
+                form.hidden = true;
+            } catch (error) {
+                message.textContent = 'Could not change the lock. Reload the extension.';
+            }
+        });
     }
 
     function makeDraggable(element) {
@@ -1367,6 +1428,10 @@
         if (!panel) return;
         panel.querySelector('.cpp-eval-bar').hidden = !settings.showEvalBar;
         panel.querySelector('.cpp-accuracy').hidden = !settings.showEvalBar;
+        // Locked: no settings, no analysis lines; the status row shows only if the engine fails.
+        panel.querySelector('.cpp-settings-mount').hidden = !settings.unlocked;
+        panel.querySelector('.cpp-full-only').hidden = !settings.unlocked;
+        panel.querySelector('.cpp-analysis-section').hidden = !settings.unlocked && !engineFailed;
         updateAccuracyDisplay();
         updateMateHint();
         if (hintsShown !== settings.showMoveHints) {
@@ -1454,11 +1519,11 @@
             else if (getBoard()) createPanel();
         } else if (e.code === 'KeyH') {
             e.preventDefault();
-            settingsStore.update(value => ({ ...value, showMoveHints: !value.showMoveHints })).catch(() => {});
+            if (settingsStore.get().unlocked) settingsStore.update(value => ({ ...value, showMoveHints: !value.showMoveHints })).catch(() => {});
         } else if (SIDE_SHORTCUTS[e.code]) {
             e.preventDefault();
             const side = SIDE_SHORTCUTS[e.code];
-            settingsStore.update({ sideToMove: side }).catch(() => {});
+            if (settingsStore.get().unlocked) settingsStore.update({ sideToMove: side }).catch(() => {});
         }
     }, true);
 

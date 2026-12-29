@@ -809,3 +809,12 @@
 
 /* ============= MAIA NOTE ============= */
 .cpp-maia-note { margin-top: 8px; padding: 6px 8px; border-left: 3px solid #f97316; border-radius: 4px; background: rgba(249, 115, 22, 0.1); font-size: 11px; line-height: 1.4; color: #e5e5e5; }
+
+/* ============= UNLOCK ============= */
+.cpp-logo-btn { cursor: pointer; }
+.cpp-unlock { display: flex; align-items: center; gap: 8px; margin: 8px 12px 0; flex-wrap: wrap; }
+.cpp-unlock-input { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid #626262; border-radius: 4px; background: #292929; color: #fff; font: inherit; font-size: 12px; }
+.cpp-unlock-btn { padding: 6px 10px; border: 1px solid #626262; border-radius: 4px; background: #333333; color: #fff; font: inherit; font-size: 12px; cursor: pointer; }
+.cpp-unlock-btn:hover { background: #444444; }
+.cpp-unlock-msg { flex-basis: 100%; font-size: 11px; color: #b8b8b8; }
+.cpp-unlock-msg:empty { display: none; }

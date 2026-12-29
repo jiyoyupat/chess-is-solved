@@ -8,7 +8,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const boardSites = manifest.content_scripts[0].matches;
     document.querySelector('.version').textContent = `v${manifest.version}`;
     const settingsStore = ChessAnalyzerSettings.createStore();
-    mountAnalyzerSettings(document.getElementById('analyzer-settings'), settingsStore, { open: true });
+    const settingsBox = document.getElementById('analyzer-settings');
+    mountAnalyzerSettings(settingsBox, settingsStore, { open: true });
+    // The full settings stay hidden until the crown on the board panel is unlocked.
+    settingsBox.hidden = true;
+    settingsStore.subscribe(next => { settingsBox.hidden = !next.unlocked; });
+    settingsStore.ready.then(() => { settingsBox.hidden = !settingsStore.get().unlocked; });
 
     async function checkConnection() {
         try {

@@ -21,6 +21,18 @@
         showEvalBar: true, showMoveHints: false, showThreats: true, showBrilliant: false, showMateHint: false, showMateThreat: false,
         hintEngine: 'stockfish', maiaRating: 1500
     });
+    // Locked mode: only the evaluation bar, accuracy and threatened pieces.
+    const LITE = Object.freeze({
+        safeMode: false, progressive: false, analysisDepth: 12, sideToMove: 'auto',
+        showEvalBar: true, showMoveHints: false, showThreats: true, showBrilliant: false,
+        showMateHint: false, showMateThreat: false, hintEngine: 'stockfish'
+    });
+    // Unlock password, read from unlock-config.js (git-ignored; copy unlock-config.example.js).
+    // Missing or empty keeps the full features locked.
+    const UNLOCK_PASSWORD = String(root.CHESS_UNLOCK_PASSWORD || '');
+    async function checkPassword(text) {
+        return UNLOCK_PASSWORD !== '' && typeof text === 'string' && text === UNLOCK_PASSWORD;
+    }
     const bounded = (value, fallback, min, max) =>
         Number.isFinite(Number(value)) ? Math.min(max, Math.max(min, Math.round(Number(value)))) : fallback;
     const ratingValue = (value, fallback) => LEVELS.some(level => level.rating === Number(value)) ? Number(value) : fallback;
@@ -28,7 +40,7 @@
     function normalize(input = {}) {
         if (!input || typeof input !== 'object') input = {};
         const rating = ratingValue(input.rating, DEFAULTS.rating);
-        return {
+        const full = {
             safeMode: input.safeMode === true,
             rating,
             progressive: input.progressive === true,
@@ -48,6 +60,7 @@
             hintEngine: input.hintEngine === 'maia' ? 'maia' : 'stockfish',
             maiaRating: bounded(Math.round(Number(input.maiaRating) / 100) * 100, 1500, 1100, 1900)
         };
+        return input.unlocked === true ? { ...full, unlocked: true } : { ...full, ...LITE, unlocked: false };
     }
 
     function currentRating(input) {
@@ -113,7 +126,7 @@
             // Remembers the current choices (not the training progress) as the startup defaults.
             async saveDefault() {
                 await ready;
-                const { completed, recentPositions, ...saved } = state;
+                const { completed, recentPositions, unlocked, ...saved } = state;
                 await storage.local.set({ [DEFAULT_KEY]: saved });
             },
             // Restores the saved defaults, keeping training progress. Returns false when none were saved.
@@ -121,7 +134,7 @@
                 await ready;
                 const saved = (await storage.local.get(DEFAULT_KEY))[DEFAULT_KEY];
                 if (!saved || typeof saved !== 'object') return false;
-                await store.update(value => ({ ...value, ...saved, completed: value.completed, recentPositions: value.recentPositions }));
+                await store.update(value => ({ ...value, ...saved, completed: value.completed, recentPositions: value.recentPositions, unlocked: value.unlocked }));
                 return true;
             },
             update(change) {
@@ -139,7 +152,7 @@
         return store;
     }
 
-    const api = { LEVELS, KEY, DEFAULTS, normalize, currentRating, engineConfig, recordPosition, editSetting, createStore };
+    const api = { LEVELS, KEY, DEFAULTS, normalize, currentRating, engineConfig, recordPosition, editSetting, createStore, checkPassword };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.ChessAnalyzerSettings = api;
 })(globalThis);
