@@ -29,13 +29,10 @@
     let autoAnalyzeInterval = null;
     let currentAnalysisFEN = '';
     let analysisGeneration = 0;
-    let activeConfig = null;
+    const ENGINE_CONFIG = { skill: 20, depth: 12, multiPV: 1, moveTime: 5000 };
     let engineFailed = false;
     let panelSuppressed = false;
     let panelController = null;
-    let unmountSettings = null;
-    const settingsStore = ChessAnalyzerSettings.createStore();
-    let settings = ChessAnalyzerSettings.normalize();
     const positionHistory = new PositionHistory();
     let trackedBoard = null;
     const createEngineWorker = async () => {
@@ -222,10 +219,10 @@
         const positions = describePieces(types);
         const siteFen = platform.getFen?.(board, types);
         const siteTurn = siteFen?.split(' ')[1] || platform.getTurn(board, types);
-        // Auto = the side at the bottom of the board, i.e. the side we play.
-        // Fall back to the site's turn only if that position is not valid.
+        // The bottom side of the board is the side we play; fall back to the
+        // site's turn only if that position is not valid.
         const bottom = isBoardFlipped(board) ? 'b' : 'w';
-        const candidates = settings.sideToMove === 'auto' ? [bottom, siteTurn] : [settings.sideToMove];
+        const candidates = [bottom, siteTurn];
         const turn = candidates.find(side => side && positionIsValid(positions, side)) || candidates[0];
         let fen = '';
         if (turn && positionIsValid(positions, turn)) {
@@ -288,27 +285,18 @@
                 move: moves[0]
             };
         }
-
-        if (depth > oldDepth) {
-            oldDepth = depth;
-            updateDepthDisplay(depth);
-        }
         updateEvalBar();
     }
-
-    let oldDepth = 0;
 
     async function analyzePosition() {
         // During a promotion the site can briefly show a pawn on the last rank.
         if (!autoAnalyzeEnabled || engineFailed) return;
-        const { positions, fen, board, turn } = readPosition();
+        const { fen, board } = readPosition();
         if (!fen) {
             if (isAnalyzing) cancelAnalysis();
             lastFEN = '';
             currentLines = [];
             updateEvalBar();
-            const needsTurn = !turn && Object.keys(positions).length > 0;
-            updateEngineStatus(needsTurn ? 'Choose the side to move in Settings' : 'Waiting for a valid board');
             return;
         }
         if (fen === lastFEN) return;
@@ -318,13 +306,9 @@
         currentAnalysisFEN = fen;
         isAnalyzing = true;
         currentLines = [];
-        oldDepth = 0;
-        activeConfig = ChessAnalyzerSettings.engineConfig(settings);
         updateEvalBar();
-        updateDepthDisplay(0);
-        updateEngineStatus(engine.ready ? 'Thinking…' : 'Loading engine…');
         try {
-            const move = await engine.analyze(fen, activeConfig, info => {
+            const move = await engine.analyze(fen, ENGINE_CONFIG, info => {
                 if (generation === analysisGeneration) parseEngineInfo(info);
             });
             if (generation !== analysisGeneration || !autoAnalyzeEnabled) return;
@@ -332,11 +316,9 @@
             if (!move) {
                 currentLines = [];
                 updateEvalBar();
-                updateEngineStatus('Game over');
                 return;
             }
             isAnalyzing = false;
-            updateEngineStatus('Done');
         } catch (error) {
             if (error.name === 'AbortError' || generation !== analysisGeneration) return;
             engineFailed = true;
@@ -349,14 +331,12 @@
     }
 
     // ============= DISPLAY FUNCTIONS =============
+    // The status row is shown only when something needs attention.
     function updateEngineStatus(status) {
+        const section = document.querySelector('.cpp-analysis-section');
         const el = document.querySelector('.cpp-engine-status');
         if (el) el.textContent = status;
-    }
-
-    function updateDepthDisplay(depth) {
-        const el = document.querySelector('.cpp-analysis-depth');
-        if (el) el.textContent = `Depth ${depth}/${activeConfig?.depth || settings.analysisDepth}`;
+        if (section) section.hidden = !status;
     }
 
     // Engine scores are from the side to move; this returns White's win chance.
@@ -445,7 +425,7 @@
         if (accuracyEvals.has(fen)) return accuracyEvals.get(fen);
         let score = null;
         let depth = -1;
-        const config = { limited: false, skill: 20, depth: settings.analysisDepth, multiPV: 1, moveTime: 5000 };
+        const config = ENGINE_CONFIG;
         const move = await accuracyEngine.analyze(fen, config, info => {
             const reached = Number(/ depth (\d+)/.exec(info)?.[1]);
             const found = /score (cp|mate) (-?\d+)/.exec(info);
@@ -564,14 +544,11 @@
             <div class="cpp-eval-bar" role="img" aria-label="Evaluation unavailable"><div class="cpp-eval-fill"></div><span class="cpp-eval-num">–</span></div>
             <div class="cpp-content">
                 <!-- Engine Analysis Section -->
-                <div class="cpp-analysis-section">
-                    <div class="cpp-analysis-header"><span class="cpp-engine-status" role="status">Starting engine…</span><span class="cpp-analysis-depth"></span></div>
+                <div class="cpp-analysis-section" hidden>
+                    <div class="cpp-analysis-header"><span class="cpp-engine-status" role="status"></span></div>
                     <button class="cpp-retry" type="button" hidden>Retry engine</button>
                 </div>
 
-                <div class="cpp-settings-mount"></div>
-
-                <!-- Legend/Help Section -->
                 <div class="cpp-legend-section">
                     <div class="cpp-legend-title">Guide</div>
                     <div class="cpp-legend-items">
@@ -595,7 +572,6 @@
         }
 
         makeDraggable(panel);
-        unmountSettings = mountAnalyzerSettings(panel.querySelector('.cpp-settings-mount'), settingsStore);
 
         // Event listeners
         panel.querySelector('.cpp-close').addEventListener('click', closePanel);
@@ -609,18 +585,13 @@
 
         autoAnalyzeEnabled = true;
         lastFEN = '';
-        settingsStore.ready.then(() => {
-            if (!panel.isConnected) return;
-            settings = settingsStore.get();
-            analyzePosition();
-            autoAnalyzeInterval = setInterval(() => { analyzePosition(); trackAccuracy(); updatePanel(); }, 1000);
-        }).catch(() => {
-            if (panel.isConnected) updateEngineStatus('Settings unavailable · reload extension');
-        });
+        analyzePosition();
+        autoAnalyzeInterval = setInterval(() => { analyzePosition(); trackAccuracy(); updatePanel(); }, 1000);
 
         panel.querySelector('.cpp-retry').addEventListener('click', () => {
             engineFailed = false;
             lastFEN = '';
+            updateEngineStatus('');
             panel.querySelector('.cpp-retry').hidden = true;
             analyzePosition();
         });
@@ -697,21 +668,9 @@
     }
 
     // ============= UPDATE PANEL =============
-    function applyDisplaySettings() {
-        const panel = document.getElementById('chess-position-panel');
-        if (!panel) return;
-        panel.querySelector('.cpp-eval-bar').hidden = !settings.showEvalBar;
-        panel.querySelector('.cpp-accuracy').hidden = !settings.showEvalBar;
-        updateAccuracyDisplay();
-    }
-
     function updatePanel() {
-        const panel = document.getElementById('chess-position-panel');
-        if (!panel) return;
-        applyDisplaySettings();
-
-        const attackAnalysis = analyzeAttacksDefenses(getBoardPosition(getBoard()));
-        highlightHangingPieces(settings.showThreats ? attackAnalysis : {});
+        if (!document.getElementById('chess-position-panel')) return;
+        highlightHangingPieces(analyzeAttacksDefenses(getBoardPosition(getBoard())));
     }
 
     // ============= MESSAGE HANDLING =============
@@ -721,8 +680,6 @@
         if (autoAnalyzeInterval) clearInterval(autoAnalyzeInterval);
         autoAnalyzeInterval = null;
         panelController?.abort();
-        unmountSettings?.();
-        unmountSettings = null;
         cancelAnalysis();
         pauseAccuracy();
         document.getElementById('chess-position-panel')?.remove();
@@ -761,18 +718,13 @@
     });
 
     // ============= KEYBOARD SHORTCUTS =============
-    // Alt+Q: show/hide panel, Alt+W: White, Alt+B: Black, Alt+A: auto side.
-    const SIDE_SHORTCUTS = { KeyW: 'w', KeyB: 'b', KeyA: 'auto' };
+    // Alt+Q: show/hide panel.
     document.addEventListener('keydown', (e) => {
         if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat) return;
         if (e.code === 'KeyQ') {
             e.preventDefault();
             if (document.getElementById('chess-position-panel')) togglePanel();
             else if (getBoard()) createPanel();
-        } else if (SIDE_SHORTCUTS[e.code]) {
-            e.preventDefault();
-            const side = SIDE_SHORTCUTS[e.code];
-            settingsStore.update({ sideToMove: side }).catch(() => {});
         }
     }, true);
 
@@ -793,25 +745,12 @@
         currentLines = [];
         lastFEN = '';
         currentAnalysisFEN = '';
-        oldDepth = 0;
         isAnalyzing = false;
 
         document.querySelectorAll('.cpp-hanging-overlay').forEach(el => el.remove());
         updateEvalBar();
-        updateEngineStatus('Preparing analysis…');
+        updateEngineStatus('');
     }
-
-    settingsStore.subscribe((next, previous) => {
-        settings = next;
-        applyDisplaySettings();
-        if (['analysisDepth', 'sideToMove'].some(name => next[name] !== previous[name])) {
-            resetAnalysisState();
-            engineFailed = false;
-            const retry = document.querySelector('.cpp-retry');
-            if (retry) retry.hidden = true;
-            analyzePosition();
-        }
-    });
 
     // One bounded watcher handles SPA navigation. DOM mutations from our own
     // arrows or counters must not reset a search or start another observer loop.
@@ -827,9 +766,7 @@
         }
         checkAndShowPanel();
     }, 1500);
-    settingsStore.ready
-        .then(checkAndShowPanel)
-        .catch(() => {});
+    checkAndShowPanel();
     window.addEventListener('pagehide', () => { clearInterval(navigationInterval); closePanel(); }, { once: true });
 
 })();

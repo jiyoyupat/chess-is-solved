@@ -7,8 +7,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const manifest = chrome.runtime.getManifest();
     const boardSites = manifest.content_scripts[0].matches;
     document.querySelector('.version').textContent = `v${manifest.version}`;
-    const settingsStore = ChessAnalyzerSettings.createStore();
-    mountAnalyzerSettings(document.getElementById('analyzer-settings'), settingsStore, { open: true });
 
     async function checkConnection() {
         try {
