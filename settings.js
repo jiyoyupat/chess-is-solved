@@ -21,11 +21,11 @@
         showEvalBar: true, showMoveHints: false, showThreats: true, showBrilliant: false, showMateHint: false, showMateThreat: false,
         hintEngine: 'stockfish', maiaRating: 1500
     });
-    // Locked mode: only the evaluation bar, accuracy and threatened pieces.
+    // Locked mode: eval bar, accuracy, threatened pieces and Maia's move list (no arrows).
     const LITE = Object.freeze({
         safeMode: false, progressive: false, analysisDepth: 12, sideToMove: 'auto',
-        showEvalBar: true, showMoveHints: false, showThreats: true, showBrilliant: false,
-        showMateHint: false, showMateThreat: false, hintEngine: 'stockfish'
+        showEvalBar: true, showMoveHints: true, showThreats: true, showBrilliant: false,
+        showMateHint: false, showMateThreat: false, hintEngine: 'maia', maiaRating: 1500
     });
     // Unlock password, read from unlock-config.js (git-ignored; copy unlock-config.example.js).
     // Missing or empty keeps the full features locked.

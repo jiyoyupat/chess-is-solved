@@ -1102,7 +1102,8 @@
 
     function highlightAnalysisMoves(lines) {
         document.querySelectorAll('.cpp-best-move-arrow').forEach(el => el.remove());
-        if (!lines || lines.length === 0 || !settings.showMoveHints) return;
+        // Locked: hints are only the list in the panel, never arrows.
+        if (!settings.unlocked || !lines || lines.length === 0 || !settings.showMoveHints) return;
 
         const board = getBoard();
         if (!board) return;
@@ -1428,10 +1429,10 @@
         if (!panel) return;
         panel.querySelector('.cpp-eval-bar').hidden = !settings.showEvalBar;
         panel.querySelector('.cpp-accuracy').hidden = !settings.showEvalBar;
-        // Locked: no settings, no analysis lines; the status row shows only if the engine fails.
+        // Locked: no settings and no arrow legend; the analysis section shows Maia's list.
         panel.querySelector('.cpp-settings-mount').hidden = !settings.unlocked;
         panel.querySelector('.cpp-full-only').hidden = !settings.unlocked;
-        panel.querySelector('.cpp-analysis-section').hidden = !settings.unlocked && !engineFailed;
+        panel.querySelector('.cpp-analysis-section').hidden = false;
         updateAccuracyDisplay();
         updateMateHint();
         if (hintsShown !== settings.showMoveHints) {
@@ -1594,7 +1595,7 @@
     // Without a saved default, move hints must be turned on manually after every page load.
     settingsStore.ready
         .then(() => settingsStore.applyDefault())
-        .then(applied => !applied && settingsStore.get().showMoveHints ? settingsStore.update({ showMoveHints: false }) : null)
+        .then(applied => !applied && settingsStore.get().unlocked && settingsStore.get().showMoveHints ? settingsStore.update({ showMoveHints: false }) : null)
         .then(checkAndShowPanel)
         .catch(() => {});
     window.addEventListener('pagehide', () => { clearInterval(navigationInterval); closePanel(); }, { once: true });
